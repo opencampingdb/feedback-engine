@@ -493,6 +493,40 @@ describe("createReleaseUpdater: an apply that throws", () => {
     expect(data.size).toBe(0);
   });
 
+  it("does not download the whole database again when it was downloaded and failed, as on a full disk", async () => {
+    const served = await release(3, chain(0, 3));
+    const { fetch, requests } = fakeFetch(served);
+    const { storage } = memoryStorage();
+    const full = { name: "Error", message: "database or disk is full" };
+    const { adapter: refusing, state } = refusingDatabase();
+    const adapter = { ...refusing, replaceDatabase: async () => Promise.reject(new Error(full.message)) };
+
+    expect(await updaterFor(adapter, fetch, { storage }).update()).toEqual({ status: "failed", dataVersion: v(0), reason: "replace", cause: full, applyError });
+    const first = requests.length;
+
+    // After a restart too: only the manifest is asked for.
+    expect(await updaterFor(adapter, fetch, { storage }).update()).toEqual({
+      status: "failed",
+      dataVersion: v(0),
+      reason: "replace",
+      cause: { name: "WholeDatabaseHeld", message: expect.stringContaining("not downloaded again until the manifest changes") },
+    });
+    expect(requests.slice(first)).toEqual([MANIFEST_URL]);
+    expect(state.chains).toEqual([3]);
+  });
+
+  it("holds nothing when a whole database that is not taken after a failed apply fails", async () => {
+    const served = await release(3, []);
+    const { fetch, requests } = fakeFetch(served);
+    const { adapter } = fakeDatabase({ dataVersion: v(0), layout: 1 });
+    const failing = { ...adapter, replaceDatabase: async () => Promise.reject(new Error("disk full")) };
+    const updater = updaterFor(failing, fetch);
+
+    await updater.update();
+    await updater.update();
+    expect(requests.filter((url) => url === served.manifest.database.url)).toHaveLength(2);
+  });
+
   it("tries changesets again when the manifest changes", async () => {
     const first = await release(3, chain(0, 3));
     const next = await release(4, chain(0, 4));

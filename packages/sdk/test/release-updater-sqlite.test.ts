@@ -1,8 +1,8 @@
 import type { DatabaseSync as Database } from "node:sqlite";
-import { copyFileSync, mkdtempSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { createReleaseUpdater, sha256HexBytes, type ReleaseDatabaseAdapter, type ReleaseFetchLike } from "../src/index.js";
 
 // A real changeset made with SQLite's session extension (node:sqlite), applied
@@ -246,6 +246,9 @@ function searchAdapter(path: string, defensive: boolean): ReleaseDatabaseAdapter
 
 describe.skipIf(!fts5)("createReleaseUpdater with node:sqlite: a full-text index (layout 4)", () => {
   const dir = fts5 ? mkdtempSync(join(tmpdir(), "ocdb-layout-4-")) : "";
+  afterAll(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
   const r1 = join(dir, "r1.sqlite");
   const r2 = join(dir, "r2.sqlite");
   let bytes: Uint8Array = new Uint8Array();
