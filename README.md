@@ -12,7 +12,7 @@ It has five parts, and a photo kit that each app runs for itself (see Photos bel
 | [`packages/apply`](packages/apply) | Script and reusable GitHub workflow that runs hourly in `inbox`, applies the quality rules and keeps up to two PRs open on `data`: one for automatic changes, one for a person. |
 | [`packages/osm-notes`](packages/osm-notes) | Retired. It passed accepted changes to OpenStreetMap as notes; the data repository's MapRoulette challenges do that now. Kept because their tag rules follow its `tags.ts` and `changes.ts`. |
 
-The contract between the parts, and with the `data` repository, is the Open Camping DB `SPEC.md`.
+The `data` repository's [schemas](https://github.com/opencampingdb/data/tree/main/schema) and [CONNECTING.md](https://github.com/opencampingdb/data/blob/main/CONNECTING.md) describe the records the parts read and write.
 
 ## Add feedback to an app
 

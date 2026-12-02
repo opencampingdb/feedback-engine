@@ -14,7 +14,7 @@ The Neutral workflow fails when a file or commit message matches the organisatio
 - **Minor** (0.15.0): a new call, option, field or type. The patch goes back to 0.
 - Before 1.0.0, a breaking change also moves the minor, and its PR says what apps must change.
 
-Bump `packages/sdk/package.json` and the `@opencampingdb/feedback` pins in the other packages' `package.json` in the same PR, run `npm install` so `package-lock.json` follows, and name the version in the PR title. Apps vendor the SDK from the merge commit.
+Bump `packages/sdk/package.json` and the `@opencampingdb/feedback` pins in the other packages' `package.json` in the same PR, run `npm install` so `package-lock.json` follows, and name the version in the PR title. To publish it, push a tag `sdk-v<version>` on the merge commit: the Publish SDK workflow (`.github/workflows/publish-sdk.yml`) tests it, publishes it to npm with provenance and makes the GitHub release.
 
 ## Agent skills
 
