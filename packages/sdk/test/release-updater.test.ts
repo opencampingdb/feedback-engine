@@ -6,6 +6,7 @@ import {
   type ReleaseDatabaseAdapter,
   type ReleaseFetchLike,
   type ReleaseUpdaterOptions,
+  type StorageAdapter,
 } from "../src/index.js";
 
 const MANIFEST_URL = "https://example.org/releases/latest/download/manifest.json";
@@ -326,20 +327,16 @@ describe("createReleaseUpdater: failures leave the release", () => {
     expect(state.applied).toEqual([]);
   });
 
-  it("stays on the release it started from when a changeset partway through the chain fails", async () => {
+  it("rolls the whole chain back when a changeset partway through it fails, and takes the whole database", async () => {
     const served = await release(3, chain(0, 3));
     const { fetch } = fakeFetch(served);
     const { adapter, state } = fakeDatabase({ dataVersion: v(0), layout: 1 }, v(2));
     const updater = updaterFor(adapter, fetch);
 
-    expect(await updater.update()).toEqual({ status: "failed", dataVersion: v(0), reason: "apply", cause: { name: "Error", message: "conflict" } });
+    expect(await updater.update()).toEqual({ status: "replaced", dataVersion: v(3), applyError: { name: "Error", message: "conflict" } });
     expect(state.applied).toEqual([]);
-
-    // The next run tries the whole chain again.
-    state.failApplyAt = undefined;
-    expect(await updater.update()).toEqual({ status: "updated", dataVersion: v(3) });
-    expect(state.applied).toEqual([`${v(0)}>${v(1)}`, `${v(1)}>${v(2)}`, `${v(2)}>${v(3)}`]);
-    expect(state.chains).toEqual([3, 3]);
+    expect(state.chains).toEqual([3]);
+    expect(state.replaced).toEqual([v(3)]);
   });
 
   it("keeps the old database when the replace fails", async () => {
@@ -366,7 +363,7 @@ describe("createReleaseUpdater: failures leave the release", () => {
     const failing = { ...adapter, applyChangesets: async () => Promise.reject(new RangeError("database or disk is full (code 13)")) };
 
     const result = await updaterFor(failing, fetch).update();
-    expect(result).toEqual({ status: "failed", dataVersion: v(0), reason: "apply", cause: { name: "RangeError", message: "database or disk is full (code 13)" } });
+    expect(result).toEqual({ status: "replaced", dataVersion: v(1), applyError: { name: "RangeError", message: "database or disk is full (code 13)" } });
     expect(JSON.stringify(result)).not.toContain("at ");
   });
 
@@ -377,8 +374,8 @@ describe("createReleaseUpdater: failures leave the release", () => {
     const stringly = { ...adapter, applyChangesets: async () => Promise.reject("x".repeat(MAX_CAUSE_MESSAGE * 2)) };
 
     const result = await updaterFor(stringly, fetch).update();
-    expect(result.cause?.name).toBe("string");
-    expect(result.cause?.message).toHaveLength(MAX_CAUSE_MESSAGE);
+    expect(result.applyError?.name).toBe("string");
+    expect(result.applyError?.message).toHaveLength(MAX_CAUSE_MESSAGE);
   });
 
   it("says why a manifest that isn't JSON failed", async () => {
@@ -394,6 +391,122 @@ describe("createReleaseUpdater: failures leave the release", () => {
     const unreadable = { ...adapter, currentDataVersion: async () => Promise.reject(new Error("no such table: release")) };
 
     expect(await updaterFor(unreadable, fetch).update()).toEqual({ status: "failed", dataVersion: null, reason: "read", cause: { name: "Error", message: "no such table: release" } });
+  });
+});
+
+describe("createReleaseUpdater: an apply that throws", () => {
+  /** A database whose apply always throws, as one in defensive mode does on a layout 4 changeset. */
+  function refusingDatabase() {
+    const fake = fakeDatabase({ dataVersion: v(0), layout: 1 });
+    const adapter = {
+      ...fake.adapter,
+      applyChangesets: async (chain: Uint8Array[]) => {
+        fake.state.chains.push(chain.length);
+        throw new Error("table places_search_data may not be modified");
+      },
+    };
+    return { adapter, state: fake.state };
+  }
+  const applyError = { name: "Error", message: "table places_search_data may not be modified" };
+  const changesetUrls = (served: Awaited<ReturnType<typeof release>>) => served.manifest.changesets.map((c) => c.url);
+
+  function memoryStorage() {
+    const data = new Map<string, string>();
+    const storage: StorageAdapter = {
+      getItem: (k) => data.get(k) ?? null,
+      setItem: (k, value) => void data.set(k, value),
+      removeItem: (k) => void data.delete(k),
+    };
+    return { storage, data };
+  }
+
+  it("downloads the whole database in its place, and says why the apply failed", async () => {
+    const served = await release(3, chain(0, 3));
+    const { fetch, requests } = fakeFetch(served);
+    const { adapter, state } = refusingDatabase();
+
+    expect(await updaterFor(adapter, fetch).update()).toEqual({ status: "replaced", dataVersion: v(3), applyError });
+    expect(requests).toEqual([MANIFEST_URL, ...changesetUrls(served), served.manifest.database.url]);
+    expect(state.chains).toEqual([3]);
+    expect(state.replaced).toEqual([v(3)]);
+  });
+
+  it("keeps the apply's error when the whole database fails too, and leaves the release", async () => {
+    const served = await release(3, chain(0, 3));
+    const { fetch } = fakeFetch(served, (url) => (url === served.manifest.database.url ? "throw" : undefined));
+    const { adapter, state } = refusingDatabase();
+
+    expect(await updaterFor(adapter, fetch).update()).toEqual({ status: "failed", dataVersion: v(0), reason: "network", cause: { name: "TypeError", message: "Network request failed" }, applyError });
+    expect(state.replaced).toEqual([]);
+  });
+
+  it("keeps the apply's error when the whole database names another release", async () => {
+    const served = await release(3, chain(0, 3), { databaseVersion: v(2) });
+    const { fetch } = fakeFetch(served);
+    const { adapter } = refusingDatabase();
+
+    expect(await updaterFor(adapter, fetch).update()).toMatchObject({ status: "failed", reason: "mismatch", applyError });
+  });
+
+  it("does not apply the chain again for the same manifest: the next run takes the whole database", async () => {
+    const served = await release(3, chain(0, 3));
+    let databaseDown = true;
+    const { fetch, requests } = fakeFetch(served, (url) => (databaseDown && url === served.manifest.database.url ? "404" : undefined));
+    const { adapter, state } = refusingDatabase();
+    const updater = updaterFor(adapter, fetch);
+
+    expect(await updater.update()).toMatchObject({ status: "failed", reason: "network", applyError });
+    const first = requests.length;
+
+    // Still down: one request for the manifest and one for the database, no changeset, no apply.
+    expect(await updater.update()).toEqual({ status: "failed", dataVersion: v(0), reason: "network", cause: { name: "HttpStatus", message: `${served.manifest.database.url} answered 404` } });
+    expect(requests.slice(first)).toEqual([MANIFEST_URL, served.manifest.database.url]);
+
+    databaseDown = false;
+    expect(await updater.update()).toEqual({ status: "replaced", dataVersion: v(3) });
+    expect(state.chains).toEqual([3]);
+    expect(requests.filter((url) => changesetUrls(served).includes(url))).toHaveLength(3);
+  });
+
+  it("remembers the failed apply across a restart when it has storage", async () => {
+    const served = await release(3, chain(0, 3));
+    const { fetch, requests } = fakeFetch(served, (url) => (url === served.manifest.database.url ? "throw" : undefined));
+    const { storage, data } = memoryStorage();
+    const { adapter, state } = refusingDatabase();
+
+    await updaterFor(adapter, fetch, { storage }).update();
+    expect([...data.keys()]).toEqual(["ocdb.release.failed"]);
+    const first = requests.length;
+
+    expect(await updaterFor(adapter, fetch, { storage }).update()).toMatchObject({ status: "failed", reason: "network" });
+    expect(requests.slice(first)).toEqual([MANIFEST_URL, served.manifest.database.url]);
+    expect(state.chains).toEqual([3]);
+  });
+
+  it("forgets it once the whole database is in", async () => {
+    const served = await release(3, chain(0, 3));
+    const { fetch } = fakeFetch(served);
+    const { storage, data } = memoryStorage();
+    const { adapter } = refusingDatabase();
+
+    expect(await updaterFor(adapter, fetch, { storage }).update()).toMatchObject({ status: "replaced", applyError });
+    expect(data.size).toBe(0);
+  });
+
+  it("tries changesets again when the manifest changes", async () => {
+    const first = await release(3, chain(0, 3));
+    const next = await release(4, chain(0, 4));
+    let served = first;
+    const fetch: ReleaseFetchLike = async (url, init) => fakeFetch(served, (u) => (u === served.manifest.database.url ? "throw" : undefined)).fetch(url, init);
+    const fake = fakeDatabase({ dataVersion: v(0), layout: 1 });
+    let refuse = true;
+    const adapter = { ...fake.adapter, applyChangesets: async (chain: Uint8Array[]) => (refuse ? Promise.reject(new Error("table places_search_data may not be modified")) : fake.adapter.applyChangesets(chain)) };
+    const updater = updaterFor(adapter, fetch);
+
+    expect(await updater.update()).toMatchObject({ status: "failed", reason: "network", applyError });
+    served = next;
+    refuse = false;
+    expect(await updater.update()).toEqual({ status: "updated", dataVersion: v(4) });
   });
 });
 

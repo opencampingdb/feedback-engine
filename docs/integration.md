@@ -866,7 +866,7 @@ export const Attribution = () => <Text style={{ fontSize: 11, opacity: 0.7 }}>{A
 
 ## 10. Keeping the data current
 
-Each Open Camping DB release comes as an SQLite database, `ocdb.sqlite.gz`, with changesets that update the databases of the last 50 releases to it. The tables, columns and indexes, and how the changesets are made, are in the data repository's [CONNECTING.md](https://github.com/opencampingdb/data/blob/main/CONNECTING.md), sections "The SQLite database" and "Changesets". `format_version` in the manifest names the version of the records, and `layout_version`, in the manifest and in the database's `release` table, names the version of the tables. No changeset crosses a change of layout. Releases are at format 13 and layout 2, which took the `fees` table out of the database.
+Each Open Camping DB release comes as an SQLite database, `ocdb.sqlite.gz`, with changesets that update the databases of the last 50 releases to it. The tables, columns and indexes, and how the changesets are made, are in the data repository's [CONNECTING.md](https://github.com/opencampingdb/data/blob/main/CONNECTING.md), sections "The SQLite database" and "Changesets". `format_version` in the manifest names the version of the records, and `layout_version`, in the manifest and in the database's `release` table, names the version of the tables. No changeset crosses a change of layout. Releases are at format 13 and layout 3. Layout 4 adds a full-text search table and a spatial index, and changes no other table ([opencampingdb/data#291](https://github.com/opencampingdb/data/issues/291)): see [Layout 4: full-text search](#layout-4-full-text-search) for what it asks of an app.
 
 ### The release updater
 
@@ -878,7 +878,7 @@ import { createReleaseUpdater } from "@opencampingdb/feedback";
 interface ReleaseDatabaseAdapter {
   currentDataVersion(): Promise<string | null>; // release.data_version, or null with no database
   currentLayoutVersion(): Promise<number | null>; // release.layout_version, or null with no database
-  applyChangesets(chain: Uint8Array[]): Promise<void>; // the whole chain in order, in one exclusive transaction, all or nothing
+  applyChangesets(chain: Uint8Array[]): Promise<void>; // the whole chain in order, in one exclusive transaction, all or nothing, on a connection of its own
   replaceDatabase(bytes: Uint8Array): Promise<void>; // swap the whole file in one step
   candidateDataVersion?(bytes: Uint8Array): Promise<string | null>; // optional: release.data_version in a downloaded file, before the swap
 }
@@ -890,12 +890,12 @@ const updater = createReleaseUpdater({
   gunzip, // where there is no DecompressionStream, as in React Native
   // fetch: defaults to globalThis.fetch, which must follow redirects
   // manifestUrl: defaults to DEFAULT_MANIFEST_URL, the data repository's latest manifest.json
-  // storage: optional, such as AsyncStorage, to remember a release that did not match across restarts
+  // storage: optional, such as AsyncStorage, to remember a release that did not match, or an apply that failed, across restarts
 });
 
 const known = recent.release?.data_version; // the recent list's newest release, when it names one
 const result = await updater.update(known === undefined ? {} : { knownDataVersion: known });
-// { status: "up_to_date" | "updated" | "replaced" | "older_release" | "layout_unsupported" | "format_unsupported" | "failed", dataVersion, reason?, cause? }
+// { status: "up_to_date" | "updated" | "replaced" | "older_release" | "layout_unsupported" | "format_unsupported" | "failed", dataVersion, reason?, cause?, applyError? }
 ```
 
 `createReleaseUpdater` throws `TypeError` when `readableLayouts` or `readableFormats` is empty or holds anything but whole numbers, when `maxChangesetUnpackedBytes` is given and is not a whole number above 0, and when there is neither `gunzip` nor `DecompressionStream`. `update()` does this:
@@ -904,13 +904,14 @@ const result = await updater.update(known === undefined ? {} : { knownDataVersio
 2. Otherwise it fetches the manifest, one request. When its `format_version` is higher than every one in `readableFormats`, it keeps the database and answers `format_unsupported`: the records have changed in a way this build can't read. A lower format is read, as CONNECTING.md says. When its `layout_version` is not in `readableLayouts`, it answers `layout_unsupported`. When its `data_version` and layout are the database's own, it answers `up_to_date`. When its `data_version` is older than the database's own (an older release marked latest), it changes nothing and answers `older_release`. A manifest whose `data_version` is not a release name (`<yyyymmdd>T<hhmmss>Z-<short sha>`, the short sha in lower-case hex), or is dated more than 7 days ahead of the phone's clock, or whose database url is not https, fails with `manifest` before anything is downloaded. `dataVersionProblem(dataVersion)` applies the same rule. A release refused for its date answers `{ status: "failed", reason: "manifest", cause: { name: "ManifestInvalid", message } }`, where `message` says the `data_version` is dated more than 7 days ahead of the clock, and the database stays on its release. The usual cause is a phone whose clock is set wrong, more than 7 days slow: the updater refuses every release until the clock is right, so when you see this reason with that message, ask the traveller to check the date and time on their phone. A database whose own `data_version` breaks that rule is not kept as newer: the updater moves it onto the manifest's release.
 3. It uses only changesets served from the same release downloads as the database: a changeset url, parsed as `fetch` reads it, must have the database url's origin and a path under the database url's path less its last two parts (on GitHub, `https://github.com/<owner>/<repo>/releases/download/`). Any other entry is ignored. It downloads the whole database when the app has none, when the layout differs from the database's, when no chain of changesets leads from the database's `data_version` to the newest, when the chain is more than 50 files (`MAX_CHANGESET_CHAIN`), when the chain's files add up to at least the database's own `bytes`, when the manifest gives every `unpacked_bytes` and the chain's add up to at least the database's, or when a changeset on it is larger unpacked than `maxChangesetUnpackedBytes` (below), and answers `replaced`.
 4. Otherwise it takes the chain with the fewest files, and of two as short, the one with more daily changesets. It downloads every file on it and checks each one's `bytes` and `sha256` before applying any, undoes gzip, hands the whole chain to one `applyChangesets` call, and answers `updated`. With `maxChangesetUnpackedBytes`, a changeset larger than it once gunzipped, which a manifest without `unpacked_bytes`, or one that understates it, can hide, stops the chain before anything is applied. The updater reads the gzip trailer's size first, so such a file is usually dropped without being gunzipped, and the updater downloads the whole database instead.
-5. After the chain it reads `data_version` back. When that is not the manifest's, it downloads the whole database and replaces the one the chain left, and answers `replaced`.
-6. When the adapter has `candidateDataVersion`, the updater asks it for the release a downloaded whole database holds before it calls `replaceDatabase`, and swaps the file in only when that is the manifest's `data_version`. Otherwise it answers `failed` with `mismatch` and the database is not touched, so a manifest that points at an older file can't roll the app back. Without the call the release is read only after the swap, so give your adapter this call. It may write the bytes to the file it would swap in and keep that file for `replaceDatabase`, as the Expo adapter below does. The Expo adapter also refuses a file that holds a trigger or a view, which the updater answers as `failed` with `read`, leaving the database as it was.
-7. A manifest whose database did not hold its release is remembered by its `data_version` and the database's `sha256`, and answered `failed` with `mismatch` without a download until the manifest changes. The updater remembers it in memory, and in `storage` under the key `ocdb.release.failed` when you pass `storage`, so an app that calls `update()` on each launch does not download the whole database each time.
+5. When `applyChangesets` throws, the adapter has left the database on the release it started from, so the updater downloads the whole database in its place. It answers as for any whole database (`replaced` when it worked) and adds `applyError`, `{ name, message }`, the error the apply threw, so the app can still report it. The manifest is remembered (step 7), and later runs for it take the whole database without applying the chain again, so an apply that fails the same way each time can't keep the phone on an old release, and it is tried once per manifest. A newer manifest tries changesets again.
+6. After the chain it reads `data_version` back. When that is not the manifest's, it downloads the whole database and replaces the one the chain left, and answers `replaced`.
+7. When the adapter has `candidateDataVersion`, the updater asks it for the release a downloaded whole database holds before it calls `replaceDatabase`, and swaps the file in only when that is the manifest's `data_version`. Otherwise it answers `failed` with `mismatch` and the database is not touched, so a manifest that points at an older file can't roll the app back. Without the call the release is read only after the swap, so give your adapter this call. It may write the bytes to the file it would swap in and keep that file for `replaceDatabase`, as the Expo adapter below does. The Expo adapter also refuses a file that holds a trigger or a view, which the updater answers as `failed` with `read`, leaving the database as it was.
+8. A manifest whose database did not hold its release is remembered by its `data_version` and the database's `sha256`, and answered `failed` with `mismatch` without a download until the manifest changes. A manifest whose chain failed to apply is remembered the same way, and takes the whole database straight away. The updater remembers one manifest in memory, and in `storage` under the key `ocdb.release.failed` when you pass `storage`, so an app that calls `update()` on each launch does not download the whole database each time after a mismatch, or apply a failing chain each time. It forgets it when an update succeeds.
 
 A second `update()` call made while one is running gets the running one's result, whatever its options, so two parts of the app asking at once apply one chain.
 
-`update()` never throws. On any failure it answers `failed` with a `reason`: `network` (a request failed or answered other than 2xx), `manifest`, `checksum`, `gunzip`, `read`, `apply` or `replace` (that adapter call threw), or `mismatch`. `cause`, `{ name, message }`, says what went wrong behind it: the error a request, gunzip or adapter call threw (its name and message, no stack), or for the updater's own checks `HttpStatus`, `SizeMismatch`, `ChecksumMismatch`, `ManifestInvalid` or `ReleaseMismatch` with what it found, cut to 500 characters (`MAX_CAUSE_MESSAGE`). Report both: `reason` groups failures, and `cause` tells two of them apart. Nothing is applied until every file has passed, and the chain is one transaction, so a failure leaves the database on the release it started from. A failed replace leaves the old database in use. `dataVersion` is always the release the app's database holds after the run, so compare contribution progress against it (`progressInRelease`).
+`update()` never throws. On any failure it answers `failed` with a `reason`: `network` (a request failed or answered other than 2xx), `manifest`, `checksum`, `gunzip`, `read` or `replace` (that adapter call threw), or `mismatch`. A thrown `applyChangesets` is not a failure of its own: the updater takes the whole database, and `applyError` says why the apply failed, whether that worked or not. `apply` stays in the `ReleaseUpdateReason` type and is no longer answered. `cause`, `{ name, message }`, says what went wrong behind it: the error a request, gunzip or adapter call threw (its name and message, no stack), or for the updater's own checks `HttpStatus`, `SizeMismatch`, `ChecksumMismatch`, `ManifestInvalid` or `ReleaseMismatch` with what it found, cut to 500 characters (`MAX_CAUSE_MESSAGE`). Report both, and `applyError` when it is there: `reason` groups failures, and `cause` tells two of them apart. Nothing is applied until every file has passed, and the chain is one transaction, so a failure leaves the database on the release it started from. A failed replace leaves the old database in use. `dataVersion` is always the release the app's database holds after the run, so compare contribution progress against it (`progressInRelease`).
 
 Ask only when the recent list names a release other than the phone's, and at most once an hour. Never run the updater on a timer: every phone asking on a schedule adds up to load that GitHub's Acceptable Use Policies let it throttle.
 
@@ -1067,8 +1068,10 @@ const adapter: ReleaseDatabaseAdapter = {
   async applyChangesets(chain) {
     const db = await releaseDatabase();
     if (!db) throw new Error("no release database");
-    // One exclusive transaction for the whole chain, on a connection of its own with only the
-    // release database open: a throw anywhere rolls every changeset back.
+    // One exclusive transaction for the whole chain: a throw anywhere rolls every changeset back.
+    // withExclusiveTransactionAsync opens a connection of its own for it, with only the release
+    // database open, and closes it when the transaction ends. Never apply on `db`, the
+    // connection the app searches with: FTS5 would not see writes made on it (layout 4).
     await db.withExclusiveTransactionAsync(async (txn) => {
       const session = await txn.createSessionAsync();
       try {
@@ -1137,7 +1140,7 @@ const adapter: ReleaseDatabaseAdapter = {
 
 export const releaseUpdater = createReleaseUpdater({
   adapter,
-  readableLayouts: [2],
+  readableLayouts: [3, 4], // 4 once the app's queries read it: below
   readableFormats: [13],
   fetch: fetch as unknown as ReleaseFetchLike,
   gunzip: (bytes) => gunzipSync(bytes),
@@ -1159,6 +1162,7 @@ export async function updateRelease(knownDataVersion: string | undefined) {
   if (Date.now() - lastAsked < HOUR) return;
   lastAsked = Date.now();
   const result = await releaseUpdater.update({ knownDataVersion });
+  if (result.applyError) console.warn("changesets failed to apply", result.applyError); // the whole database was asked for in their place
   if (result.status === "failed") console.warn("data update failed", result.reason, result.cause); // try again next time
   return result;
 }
@@ -1167,12 +1171,23 @@ export async function updateRelease(knownDataVersion: string | undefined) {
 Things to know about it:
 
 - **Conflicts are replaced, not refused.** expo-sqlite 58's `applyChangesetAsync` settles every conflict with `SQLITE_CHANGESET_REPLACE` and takes no conflict handler. So a changeset that `sqlite3changeset_apply` would refuse, as the data repository's own check does, goes through and overwrites the row it meets. That is safe for two reasons only. The app never writes to the release tables (above), so a changeset applied to its own `from` release meets no conflict. And after the chain the updater reads `data_version` back: when it is not the manifest's, it replaces the whole database. That check sees a chain that ended on the wrong release. It can't see a row the app changed elsewhere in the release tables, which is why they must stay read only.
-- `withExclusiveTransactionAsync` runs on a new connection, so the attached `own` database and the temp views are not on it, and the chain touches the release tables alone. Other writes to the release database would fail with `database is locked` meanwhile, and the app makes none.
+- `withExclusiveTransactionAsync` runs on a new connection, so the attached `own` database and the temp views are not on it, and the chain touches the release tables alone. In expo-sqlite 58 it opens that connection with `useNewConnection: true` and closes it in a `finally` when the transaction ends, which is the connection of its own that layout 4 needs ([below](#layout-4-full-text-search)). Other writes to the release database would fail with `database is locked` meanwhile, and the app makes none.
 - The app's other code should read through `releaseDatabase()` each time rather than keep the connection, because a replace closes the old one. Run `updateRelease` when no screen is in the middle of reading the release, or reopen what a screen shows after it answers `updated` or `replaced`.
-- `expo-sqlite/kv-store` fits the updater's `storage` option, so a release that did not match is remembered across restarts under `ocdb.release.failed`.
+- `expo-sqlite/kv-store` fits the updater's `storage` option, so a release that did not match, or a chain that failed to apply, is remembered across restarts under `ocdb.release.failed`.
 - When a new build reads a new layout or format, add it to `readableLayouts` or `readableFormats` once the app's queries read it. Until then the updater answers `layout_unsupported` or `format_unsupported` and keeps the database it has.
 
 An app that ships a database in its build can copy it in on first launch with `importDatabaseFromAssetAsync`, then set `CURRENT` to its name. Until then `currentDataVersion` answers null, and the first update downloads the whole database.
+
+### Layout 4: full-text search
+
+Layout 4 adds `places_search`, an FTS5 full-text table over each place's name, label, town and description, and `places_cells`, a spatial index on ordinary columns for the places in a map area. The data repository's CONNECTING.md, "The SQLite database", gives their columns and queries. There are no triggers and no R-tree. FTS5 keeps its index in five ordinary tables (`places_search_data`, `_idx`, `_content`, `_docsize` and `_config`), built when the release is made, and changesets carry them row by row like any other table. So an apply needs nothing new from SQLite, and FTS5 is needed only to query `places_search`. Two things change for the adapter:
+
+- **Apply on a connection of its own, and close it after.** FTS5 keeps what it has read of its index in each connection, and a connection does not see its own writes to those five tables. A connection that searched `places_search` and then applied a changeset can go on giving the old answers. Readers on other connections see the new index, so keep the connection the app searches with for reading, and apply on one opened for the apply. The Expo adapter above already does: `withExclusiveTransactionAsync` opens a connection and closes it when the transaction ends.
+- **Keep defensive mode off when applying.** SQLite's defensive mode (`SQLITE_DBCONFIG_DEFENSIVE`) makes FTS5's tables read only, so the apply fails with `table places_search_data may not be modified` (or `SQL logic error`) and leaves the database as it was. The updater would then download the whole database each time a new release comes. Defensive mode is off unless something turns it on: expo-sqlite 58 neither builds SQLite with `SQLITE_DEFAULT_DEFENSIVE` nor sets the flag, but Node's `node:sqlite` turns it on by default from Node 24.14 and 25.5 (pass `defensive: false`, or call `enableDefensive(false)` on the applying connection).
+
+expo-sqlite 58 has FTS5 on iOS and Android: its `enableFTS` config plugin option is on by default and builds SQLite with `SQLITE_ENABLE_FTS5`. Its web build has no full-text search. A build without FTS5 still applies layout 4 changesets and reads every other table, and a query of `places_search` fails with `no such module: fts5`.
+
+Add 4 to `readableLayouts` once the app's queries read a layout 4 database, which they do unchanged, since layout 4 changes no existing table. The first update on layout 4 downloads the whole database once, as every layout change does, and changesets resume from there.
 
 ### Memory on a phone
 
@@ -1210,8 +1225,11 @@ const feedback = createFeedbackClient({
 
 ## What changed by version
 
-What an app moving to 0.43.0 needs to know. A minor version (0.37.0) adds a call, option, field or type, and before 1.0.0 may also break something, as noted here. A patch version (0.28.1) is a fix.
+What an app moving to 0.44.0 needs to know. A minor version (0.37.0) adds a call, option, field or type, and before 1.0.0 may also break something, as noted here. A patch version (0.28.1) is a fix.
 
+- **0.44.0.** An apply that fails, and layout 4:
+  - When the adapter's `applyChangesets` throws, the updater no longer stops with `failed` and `apply`: it downloads the whole database in its place, and the new result field `applyError` holds the error the apply threw. A manifest whose chain failed is remembered, as a mismatch is, so later runs take its whole database without applying the chain again ([The release updater](#the-release-updater)). An app that reported `reason: "apply"` should report `applyError` instead.
+  - Layout 4 adds an FTS5 full-text table, whose own tables changesets carry. Apply on a connection of its own, closed after, with defensive mode off, and add 4 to `readableLayouts` once the app's queries read it ([Layout 4: full-text search](#layout-4-full-text-search)). The Expo adapter needs no change.
 - **0.43.0.** Changesets too large to apply:
   - The updater reads `unpacked_bytes`, the size once gunzipped, from the manifest's database and changesets (data format 13.5), and downloads the whole database when a chain's add up to at least the database's.
   - The new option `maxChangesetUnpackedBytes` caps one changeset's unpacked size: a path with a larger one downloads the whole database. It checks the manifest's size before downloading, then each changeset's gzip trailer and its size once gunzipped. Pass it on Android, where expo-sqlite copies a whole changeset onto the Java heap ([Memory on a phone](#memory-on-a-phone)).
