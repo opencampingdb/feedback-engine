@@ -25,7 +25,13 @@ export interface ReleaseDatabaseAdapter {
   /**
    * Apply the chain of changesets (each already checked and decompressed) in
    * order, inside one exclusive transaction, all or nothing: when it throws,
-   * the database must be on the release it started from.
+   * the database must be on the release it started from. The updater then
+   * downloads the whole database instead, so retry a passing problem, such
+   * as a busy database, inside this call. Apply on a connection of its own,
+   * opened for the apply and closed after it, with SQLite's defensive mode
+   * off: a changeset that writes an FTS5 index's own tables fails in
+   * defensive mode, and a connection that searched such an index before
+   * applying on itself can go on giving the old answers.
    */
   applyChangesets(chain: Uint8Array[]): Promise<void>;
   /**
@@ -67,7 +73,8 @@ export interface ReleaseUpdaterOptions {
   /**
    * The record formats (`format_version`) this build can read. A release of
    * a format higher than all of them is not downloaded (`format_unsupported`).
-   * A lower one is read, as CONNECTING.md says.
+   * A lower one is read, as the data repository's
+   * docs/connecting/format-and-updates.md says.
    */
   readableFormats: readonly number[];
   /** Defaults to `DEFAULT_MANIFEST_URL`. */
@@ -80,11 +87,13 @@ export interface ReleaseUpdaterOptions {
    */
   gunzip?: Gunzip;
   /**
-   * Optional storage (AsyncStorage fits), where the updater keeps the
-   * manifest of a release whose database did not hold the manifest's
-   * release (`mismatch`) under the key `ocdb.release.failed`. Such a release
-   * is not downloaded again until the manifest changes, which the updater
-   * remembers in memory without this, and across restarts with it.
+   * Optional storage (AsyncStorage fits), where the updater keeps, under
+   * the key `ocdb.release.failed`, the manifest of a release whose database
+   * did not hold the manifest's release (`mismatch`), or whose changesets
+   * the adapter failed to apply. The first is not downloaded again until the
+   * manifest changes, and the second takes the whole database without
+   * trying the changesets again. The updater remembers both in memory
+   * without this, and across restarts with it.
    */
   storage?: StorageAdapter;
   /**
@@ -104,6 +113,8 @@ export interface ReleaseUpdaterOptions {
 /**
  * What an update did. `older_release`: the latest manifest names an older
  * release than the database holds, so nothing was downloaded or changed.
+ * An apply that throws has no status of its own: the updater takes the
+ * whole database and puts the error in `applyError`.
  */
 export type ReleaseUpdateStatus = "up_to_date" | "updated" | "replaced" | "older_release" | "layout_unsupported" | "format_unsupported" | "failed";
 
@@ -111,7 +122,9 @@ export type ReleaseUpdateStatus = "up_to_date" | "updated" | "replaced" | "older
  * Why an update stopped. `network`: a request failed or answered other than
  * 2xx. `manifest`: the manifest is not one the updater can read. `checksum`: a
  * download's size or SHA-256 is not the manifest's. `gunzip`: a download did
- * not decompress. `read`, `apply`, `replace`: that adapter call threw.
+ * not decompress. `read`, `replace`: that adapter call threw. `apply` is no
+ * longer answered: when `applyChangesets` throws, the updater takes the
+ * whole database and the error is in `applyError`.
  * `mismatch`: the downloaded database (read with `candidateDataVersion`
  * before the swap, or after it), or the database after a chain and then a
  * whole database, names another release than the manifest's. The same
@@ -130,6 +143,12 @@ export interface ReleaseUpdateResult {
   reason?: ReleaseUpdateReason;
   /** Set when `status` is `failed`: what went wrong behind `reason`, such as the error an adapter call threw. */
   cause?: ReleaseUpdateCause;
+  /**
+   * Set when this run's `applyChangesets` threw: the error it threw. The
+   * updater then took the whole database, so `status`, `reason` and `cause`
+   * say how that went: `replaced` when it worked.
+   */
+  applyError?: ReleaseUpdateCause;
 }
 
 /**
@@ -185,6 +204,8 @@ class UpdateStopped extends Error {
   constructor(
     readonly reason: ReleaseUpdateReason,
     readonly detail: ReleaseUpdateCause,
+    /** A download that stopped short of the manifest's size, which another try can complete. */
+    readonly stoppedShort = false,
   ) {
     super(reason);
   }
@@ -391,7 +412,10 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
     } catch (error) {
       throw new UpdateStopped("network", causeOf(error));
     }
-    if (gz.length !== file.bytes) throw stopped("checksum", "SizeMismatch", `${file.url} is ${gz.length} bytes, the manifest says ${file.bytes}`);
+    if (gz.length !== file.bytes) {
+      const { reason, detail } = stopped("checksum", "SizeMismatch", `${file.url} is ${gz.length} bytes, the manifest says ${file.bytes}`);
+      throw new UpdateStopped(reason, detail, gz.length < file.bytes);
+    }
     if (sha256HexBytes(gz) !== file.sha256.toLowerCase()) throw stopped("checksum", "ChecksumMismatch", `${file.url} does not match the manifest's SHA-256`);
     // A gzip file ends with its unpacked size modulo 2^32 (RFC 1952, ISIZE): a
     // file over the limit is dropped without gunzipping it.
@@ -444,8 +468,24 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
   }
 
   // A manifest whose database did not hold its release, as `<data_version> <database sha256>`,
-  // so it is not downloaded again until the manifest changes.
+  // so it is not downloaded again until the manifest changes. Or, as `apply <data_version>
+  // <database sha256>`, a manifest whose changesets the adapter failed to apply, so later runs
+  // take its whole database without applying them again. Or, as `whole <reason> <data_version>
+  // <database sha256>`, a manifest whose whole database, taken after its changesets failed to
+  // apply, was downloaded and then failed with <reason>, so it is not downloaded again. Or, as
+  // `once <reason> <data_version> <database sha256>`, one whose whole database failed with a
+  // read or replace <reason>, held when a read or a replace fails again; its changesets are not
+  // applied again.
   const FAILED_KEY = "ocdb.release.failed";
+  // Failures of a whole database that was downloaded in full, held at once: the bytes the
+  // manifest names are wrong, as a download longer than the manifest's size is. A download
+  // that stopped short of it (a SizeMismatch with fewer bytes) is not held.
+  const HELD_AT_ONCE = ["checksum", "gunzip"] as const;
+  // Failures of the app's database that can pass, as "database is locked" does: held when one
+  // of them fails twice in a row for the same manifest, a read and a replace counting as the
+  // same failure. A network failure is never held.
+  const HELD_ON_REPEAT = ["read", "replace"] as const;
+  const HELD_REASONS: readonly string[] = [...HELD_AT_ONCE, ...HELD_ON_REPEAT];
   let failedRelease: string | null | undefined;
   const failedKeyOf = (manifest: Manifest) => `${manifest.data_version} ${manifest.database.sha256.toLowerCase()}`;
   async function readFailed(): Promise<string | null> {
@@ -498,6 +538,10 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
 
   async function run(updateOptions: { knownDataVersion?: string }): Promise<ReleaseUpdateResult> {
     let dataVersion: string | null = null;
+    // What this run's applyChangesets threw, when it did.
+    let applyError: ReleaseUpdateCause | undefined;
+    // The manifest's failed key, once the run is taking the whole database because its chain failed to apply.
+    let wholeAfterApply: string | undefined;
     try {
       dataVersion = await orStop("read", () => adapter.currentDataVersion());
       if (updateOptions.knownDataVersion !== undefined && updateOptions.knownDataVersion === dataVersion) {
@@ -530,7 +574,21 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
         return { status: "failed", dataVersion, reason: "mismatch", cause };
       }
 
-      const path = dataVersion !== null && layout === manifest.layout_version ? changesetPath(manifest.changesets, dataVersion, manifest.data_version) : null;
+      // An apply that threw for this manifest is not tried again: its whole database is taken.
+      const applyFailedKey = `apply ${failedKey}`;
+      const remembered = await readFailed();
+      // And when that whole database was downloaded and then failed, it is not downloaded again.
+      const held = remembered?.startsWith("whole ") && remembered.endsWith(` ${failedKey}`) ? remembered.split(" ")[1] : undefined;
+      if (held !== undefined) {
+        const reason: ReleaseUpdateReason = HELD_REASONS.includes(held) ? (held as ReleaseUpdateReason) : "replace";
+        const cause = {
+          name: "WholeDatabaseHeld",
+          message: shorten(`an earlier update could not apply this manifest's changesets, then downloaded its whole database and failed with ${reason}, so it is not downloaded again until the manifest changes`),
+        };
+        return { status: "failed", dataVersion, reason, cause };
+      }
+      const applyFailedBefore = remembered === applyFailedKey || (remembered?.startsWith("once ") === true && remembered.endsWith(` ${failedKey}`));
+      const path = dataVersion !== null && layout === manifest.layout_version && !applyFailedBefore ? changesetPath(manifest.changesets, dataVersion, manifest.data_version) : null;
       if (path && takesChain(path, manifest.database)) {
         // Download and check every file before touching the database, so a
         // failed download leaves it on its release.
@@ -547,35 +605,65 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
         }
         if (chain) {
           const ready = chain;
-          await orStop("apply", () => adapter.applyChangesets(ready));
-          dataVersion = await orStop("read", () => adapter.currentDataVersion());
-          if (dataVersion === manifest.data_version) {
-            await writeFailed(null);
-            return { status: "updated", dataVersion };
+          try {
+            await adapter.applyChangesets(ready);
+          } catch (error) {
+            // The adapter's contract leaves the database on the release it
+            // started from, so take the whole database instead: an apply that
+            // fails the same way each time would otherwise keep the phone on
+            // its release for good. Remembered before the download, so that
+            // when the download fails, or the app is closed during it, later
+            // runs for this manifest do not apply the chain again.
+            applyError = causeOf(error);
+            await writeFailed(applyFailedKey);
+            // As the contract says, unless the adapter broke it.
+            dataVersion = await adapter.currentDataVersion().catch(() => dataVersion);
           }
-          // The chain left another release than the manifest's, as an apply
-          // that settles conflicts by replacing rows can: start again from the
-          // whole database.
+          if (!applyError) {
+            dataVersion = await orStop("read", () => adapter.currentDataVersion());
+            if (dataVersion === manifest.data_version) {
+              await writeFailed(null);
+              return { status: "updated", dataVersion };
+            }
+            // The chain left another release than the manifest's, as an apply
+            // that settles conflicts by replacing rows can: start again from the
+            // whole database.
+          }
         }
       }
+      const withApplyError = applyError ? { applyError } : {};
+      wholeAfterApply = applyError !== undefined || applyFailedBefore ? failedKey : undefined;
       const replaced = await replaceWhole(manifest);
       if ("refused" in replaced) {
         await writeFailed(failedKey);
-        return { status: "failed", dataVersion, reason: "mismatch", cause: mismatch(manifest, replaced.refused, "in the downloaded file, which was not swapped in") };
+        return { status: "failed", dataVersion, reason: "mismatch", cause: mismatch(manifest, replaced.refused, "in the downloaded file, which was not swapped in"), ...withApplyError };
       }
       dataVersion = replaced.dataVersion;
       if (dataVersion !== manifest.data_version) {
         await writeFailed(failedKey);
-        return { status: "failed", dataVersion, reason: "mismatch", cause: mismatch(manifest, dataVersion, "after the replace") };
+        return { status: "failed", dataVersion, reason: "mismatch", cause: mismatch(manifest, dataVersion, "after the replace"), ...withApplyError };
       }
       await writeFailed(null);
-      return { status: "replaced", dataVersion };
+      return { status: "replaced", dataVersion, ...withApplyError };
     } catch (error) {
       const reason = error instanceof UpdateStopped ? error.reason : "read";
       const cause = error instanceof UpdateStopped ? error.detail : causeOf(error);
       // A failed chain or replace leaves the database on the release it had.
       const now = await adapter.currentDataVersion().catch(() => dataVersion);
-      return { status: "failed", dataVersion: now, reason, cause };
+      // The whole database taken after an apply failed was downloaded in full and then failed:
+      // remember it, so a phone whose disk is full does not download it on every run. A newer
+      // manifest, which a release brings several times a day, tries again.
+      if (wholeAfterApply !== undefined) {
+        if ((HELD_AT_ONCE as readonly string[]).includes(reason) && !(error instanceof UpdateStopped && error.stoppedShort)) {
+          await writeFailed(`whole ${reason} ${wholeAfterApply}`);
+        } else if ((HELD_ON_REPEAT as readonly string[]).includes(reason)) {
+          // A read and a replace are one failure of the app's database: either after the other holds it.
+          const before = await readFailed();
+          const again = HELD_ON_REPEAT.some((r) => before === `once ${r} ${wholeAfterApply}`);
+          await writeFailed(again ? `whole ${reason} ${wholeAfterApply}` : `once ${reason} ${wholeAfterApply}`);
+        }
+      }
+      return { status: "failed", dataVersion: now, reason, cause, ...(applyError ? { applyError } : {}) };
     }
   }
 }

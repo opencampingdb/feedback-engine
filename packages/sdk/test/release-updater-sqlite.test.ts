@@ -1,5 +1,8 @@
 import type { DatabaseSync as Database } from "node:sqlite";
-import { describe, expect, it } from "vitest";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 import { createReleaseUpdater, sha256HexBytes, type ReleaseDatabaseAdapter, type ReleaseFetchLike } from "../src/index.js";
 
 // A real changeset made with SQLite's session extension (node:sqlite), applied
@@ -56,7 +59,8 @@ async function gzip(bytes: Uint8Array): Promise<Uint8Array> {
 
 /**
  * The adapter an app writes, over node:sqlite: the whole chain in one
- * exclusive transaction, aborting on any conflict, as CONNECTING.md says.
+ * exclusive transaction, aborting on any conflict, as the data repository's
+ * docs/connecting/sqlite-and-changesets.md says.
  */
 function adapterFor(db: Database): ReleaseDatabaseAdapter {
   return {
@@ -81,7 +85,7 @@ function adapterFor(db: Database): ReleaseDatabaseAdapter {
   };
 }
 
-async function serve(changesets: { from: string; to: string; bytes: Uint8Array }[], latest: string) {
+async function serve(changesets: { from: string; to: string; bytes: Uint8Array }[], latest: string, layout = 1) {
   const files = new Map<string, Uint8Array>();
   const entries = await Promise.all(
     changesets.map(async (c, i) => {
@@ -94,7 +98,7 @@ async function serve(changesets: { from: string; to: string; bytes: Uint8Array }
   const manifest = {
     format_version: 12,
     data_version: latest,
-    layout_version: 1,
+    layout_version: layout,
     database: { file: "ocdb.sqlite.gz", url: "https://example.org/ocdb.sqlite.gz", sha256: "0".repeat(64), bytes: 1_000_000 },
     changesets: entries,
   };
@@ -132,7 +136,8 @@ describe.skipIf(!sessions)("createReleaseUpdater with node:sqlite", () => {
 
     const result = await createReleaseUpdater({ adapter: adapterFor(phone), readableLayouts: [1], readableFormats: [12], fetch, manifestUrl: MANIFEST_URL }).update();
 
-    expect(result).toEqual({ status: "failed", dataVersion: V1, reason: "apply", cause: { name: "Error", message: "a changeset conflicts with the database" } });
+    // The apply rolls back, and the updater asks for the whole database, which this test does not serve.
+    expect(result).toEqual({ status: "failed", dataVersion: V1, reason: "network", cause: { name: "HttpStatus", message: "https://example.org/ocdb.sqlite.gz answered 404" }, applyError: { name: "Error", message: "a changeset conflicts with the database" } });
     expect(phone.prepare("SELECT id, name FROM places ORDER BY id").all().map((row) => ({ ...row }))).toEqual([
       { id: "ocdb_a", name: "Edited on the phone" },
       { id: "ocdb_b", name: "Old Rest Stop" },
@@ -146,10 +151,145 @@ describe.skipIf(!sessions)("createReleaseUpdater with node:sqlite", () => {
 
     const result = await createReleaseUpdater({ adapter: adapterFor(phone), readableLayouts: [1], readableFormats: [12], fetch, manifestUrl: MANIFEST_URL }).update();
 
-    expect(result).toEqual({ status: "failed", dataVersion: V1, reason: "apply", cause: { name: "Error", message: "a changeset conflicts with the database" } });
+    // The apply rolls back, and the updater asks for the whole database, which this test does not serve.
+    expect(result).toEqual({ status: "failed", dataVersion: V1, reason: "network", cause: { name: "HttpStatus", message: "https://example.org/ocdb.sqlite.gz answered 404" }, applyError: { name: "Error", message: "a changeset conflicts with the database" } });
     expect(phone.prepare("SELECT id, name FROM places ORDER BY id").all().map((row) => ({ ...row }))).toEqual([
       { id: "ocdb_a", name: "River Bend" },
       { id: "ocdb_b", name: "Edited on the phone" },
     ]);
   });
 });
+
+// Layout 4: an FTS5 table whose own tables changesets carry as ordinary rows.
+const fts5 = (() => {
+  if (!sessions) return false;
+  try {
+    new DatabaseSync(":memory:").exec("CREATE VIRTUAL TABLE t USING fts5(x)");
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+const SEARCH_LAYOUT = `
+  CREATE TABLE release (id INTEGER PRIMARY KEY, data_version TEXT NOT NULL, layout_version INTEGER NOT NULL);
+  CREATE TABLE places (id TEXT PRIMARY KEY, name TEXT);
+  CREATE VIRTUAL TABLE places_search USING fts5(id UNINDEXED, name, tokenize = 'unicode61 remove_diacritics 2');
+`;
+const SEARCH_TABLES = ["release", "places", "places_search_data", "places_search_idx", "places_search_content", "places_search_docsize", "places_search_config"];
+
+/** A connection with defensive mode off, which node:sqlite turns on by default from Node 24.14 and 25.5. */
+function open(path: string): Database {
+  const db = new DatabaseSync(path);
+  (db as Database & { enableDefensive?: (on: boolean) => void }).enableDefensive?.(false);
+  return db;
+}
+
+function searchRelease(path: string, dataVersion: string, places: [string, string][]): void {
+  const db = open(path);
+  db.exec(SEARCH_LAYOUT);
+  db.prepare("INSERT INTO release VALUES (1, ?, 4)").run(dataVersion);
+  for (const [id, name] of places) {
+    db.prepare("INSERT INTO places VALUES (?, ?)").run(id, name);
+    db.prepare("INSERT INTO places_search (id, name) VALUES (?, ?)").run(id, name);
+  }
+  db.close();
+}
+
+/** The changeset from one search release to the next, the FTS5 tables carried row by row as the release build does. */
+function searchChangeset(fromPath: string, toPath: string, workPath: string): Uint8Array {
+  copyFileSync(fromPath, workPath);
+  const work = open(workPath);
+  work.prepare("ATTACH DATABASE ? AS next").run(toPath);
+  const session = work.createSession();
+  for (const table of SEARCH_TABLES) work.exec(`DELETE FROM main.${table}; INSERT INTO main.${table} SELECT * FROM next.${table};`);
+  const bytes = session.changeset();
+  work.close();
+  return bytes;
+}
+
+/** The adapter the guide describes: each apply on a connection of its own, closed after it. */
+function searchAdapter(path: string, defensive: boolean): ReleaseDatabaseAdapter {
+  const read = (sql: string) => {
+    const db = open(path);
+    try {
+      return db.prepare(sql).get();
+    } finally {
+      db.close();
+    }
+  };
+  return {
+    currentDataVersion: async () => (read("SELECT data_version FROM release")?.data_version as string | undefined) ?? null,
+    currentLayoutVersion: async () => (read("SELECT layout_version FROM release")?.layout_version as number | undefined) ?? null,
+    applyChangesets: async (chain) => {
+      const db = open(path);
+      if (defensive) (db as Database & { enableDefensive: (on: boolean) => void }).enableDefensive(true);
+      try {
+        db.exec("BEGIN EXCLUSIVE");
+        try {
+          for (const bytes of chain) {
+            if (!db.applyChangeset(bytes, { onConflict: () => constants.SQLITE_CHANGESET_ABORT })) throw new Error("a changeset conflicts with the database");
+          }
+          db.exec("COMMIT");
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
+      } finally {
+        db.close();
+      }
+    },
+    replaceDatabase: async () => {
+      throw new Error("not used here");
+    },
+  };
+}
+
+describe.skipIf(!fts5)("createReleaseUpdater with node:sqlite: a full-text index (layout 4)", () => {
+  const dir = fts5 ? mkdtempSync(join(tmpdir(), "ocdb-layout-4-")) : "";
+  afterAll(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+  const r1 = join(dir, "r1.sqlite");
+  const r2 = join(dir, "r2.sqlite");
+  let bytes: Uint8Array = new Uint8Array();
+  if (fts5) {
+    searchRelease(r1, V1, [["ocdb_a", "River Bend"], ["ocdb_b", "Old Rest Stop"]]);
+    searchRelease(r2, V2, [["ocdb_a", "Creek Camp"], ["ocdb_b", "Old Rest Stop"], ["ocdb_c", "Café du Lac"]]);
+    bytes = searchChangeset(r1, r2, join(dir, "work.sqlite"));
+  }
+  const search = (db: Database, words: string) => db.prepare("SELECT id FROM places_search WHERE places_search MATCH ? ORDER BY id").all(words).map((row) => row.id);
+  const updaterOver = async (adapter: ReleaseDatabaseAdapter) =>
+    createReleaseUpdater({ adapter, readableLayouts: [4], readableFormats: [12], fetch: await serve([{ from: V1, to: V2, bytes }], V2, 4), manifestUrl: MANIFEST_URL });
+
+  it("applies the index's own tables, and a reader that searched before sees the new answers", async () => {
+    const phone = join(dir, "phone.sqlite");
+    copyFileSync(r1, phone);
+    const reader = open(phone);
+    expect(search(reader, "river")).toEqual(["ocdb_a"]);
+
+    expect(await (await updaterOver(searchAdapter(phone, false))).update()).toEqual({ status: "updated", dataVersion: V2 });
+
+    expect(search(reader, "river")).toEqual([]);
+    expect(search(reader, "creek")).toEqual(["ocdb_a"]);
+    expect(search(reader, "cafe")).toEqual(["ocdb_c"]);
+    reader.exec("INSERT INTO places_search (places_search) VALUES ('integrity-check')");
+    reader.close();
+  });
+
+  it.skipIf(typeof (DatabaseSync?.prototype as { enableDefensive?: unknown } | undefined)?.enableDefensive !== "function")(
+    "fails the apply in defensive mode, leaves the database as it was and asks for the whole database",
+    async () => {
+      const phone = join(dir, "defensive.sqlite");
+      copyFileSync(r1, phone);
+
+      const result = await (await updaterOver(searchAdapter(phone, true))).update();
+
+      expect(result).toMatchObject({ status: "failed", dataVersion: V1, reason: "network", applyError: { name: "Error" } });
+      const db = open(phone);
+      expect(search(db, "river")).toEqual(["ocdb_a"]);
+      db.close();
+    },
+  );
+});
+

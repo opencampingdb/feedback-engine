@@ -102,7 +102,11 @@ Key registration refusals use the same codes. Registration also answers `malform
 
 A patch version (0.28.1) is a fix or a small change to an existing call. A minor version (0.32.0) adds a call, option, field or type, and before 1.0.0 may also mark a breaking change, which its release notes spell out. [docs/integration.md](https://github.com/opencampingdb/feedback-engine/blob/main/docs/integration.md#what-changed-by-version), "What changed by version", lists the recent ones.
 
-This is 0.43.0. What an app moving to it needs to know (0.38.0 to 0.40.0 are in [What changed by version](https://github.com/opencampingdb/feedback-engine/blob/main/docs/integration.md#what-changed-by-version)):
+This is 0.44.0. What an app moving to it needs to know (0.38.0 to 0.40.0 are in [What changed by version](https://github.com/opencampingdb/feedback-engine/blob/main/docs/integration.md#what-changed-by-version)):
+
+- When the adapter's `applyChangesets` throws, the release updater downloads the whole database in its place instead of stopping with `failed` and `apply`, and the new result field `applyError` holds the error. A manifest whose chain failed is not applied again: later runs take its whole database, and do not download that again after it was downloaded in full and failed for good, such as a read or replace failure on two runs in a row, or a download longer than the manifest says (`WholeDatabaseHeld`).
+
+What an app moving to 0.43.0 needed to know:
 
 - The release updater reads `unpacked_bytes` from the manifest (data format 13.5) and downloads the whole database when a chain's changesets add up unpacked to at least the database's.
 - `createReleaseUpdater` takes `maxChangesetUnpackedBytes`: a path with a changeset larger than that once gunzipped downloads the whole database instead. Pass it on Android, where expo-sqlite's `applyChangesetAsync` copies the whole changeset onto the Java heap.
