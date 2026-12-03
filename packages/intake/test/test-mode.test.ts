@@ -356,6 +356,23 @@ describe("test mode", () => {
       expectNoWrites(before);
     });
 
+    it("refuses an owner claim with test_key_not_allowed", async () => {
+      const before = sideEffects();
+      const claim = {
+        type: "owner_claim",
+        place: PLACE,
+        device: DEVICE,
+        app_version: "1.0.0",
+        terms_accepted: true,
+        owner: { name: "Jo Bloggs", email: "jo@example.com" },
+        claim: { proof_url: "https://riverbend.example/about" },
+      };
+      const res = await handle(post("/v1/feedback", claim, TEST_KEY), e);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: "test_key_not_allowed", test: true });
+      expectNoWrites(before);
+    });
+
     it("never counts against the daily limits", async () => {
       limiter = perIp(1000);
       e = env();
@@ -430,6 +447,25 @@ describe("test mode", () => {
       expect(batch.status).toBe(429);
     });
 
+    it("takes one PER_IP token for each item of a batch", async () => {
+      limiter = perIp(5);
+      e = env();
+      const item = report({ kind: "clear", fact: "pets" });
+      const five = await handle(post("/v1/feedback/batch", { items: [item, item, item, item, item] }, TEST_KEY), e);
+      expect(five.status).toBe(200);
+      expect(limiter.keys).toHaveLength(5);
+      const before = sideEffects();
+      const over = await handle(post("/v1/feedback/batch", { items: [item] }, TEST_KEY), e);
+      expect(over.status).toBe(429);
+      expectNoWrites(before);
+      // A batch larger than what is left is refused whole.
+      limiter = perIp(3);
+      e = env();
+      const big = await handle(post("/v1/feedback/batch", { items: [item, item, item, item] }, TEST_KEY), e);
+      expect(big.status).toBe(429);
+      expect(await big.json()).toEqual({ error: "rate_limited", test: true });
+    });
+
     it("answers 503 without the PER_IP binding, so a test key is never unlimited", async () => {
       const { PER_IP: _limiter, ...without } = env();
       const before = sideEffects();
@@ -456,6 +492,17 @@ describe("test mode", () => {
     it("takes a test entry with kinds feedback", () => {
       expect(entry({ kinds: ["feedback"], test: true })).toEqual({ app: "example-test", daily_limit: 100, kinds: ["feedback"], test: true });
       expect(entry({ kinds: ["feedback"], test: false })).toEqual({ app: "example-test", daily_limit: 100, kinds: ["feedback"] });
+    });
+
+    it("ignores a test entry that shares a real app's name, so it cannot read that app's contributors", () => {
+      const keys = parseAppKeys(
+        JSON.stringify({
+          [TEST_KEY]: { app: "real-app", daily_limit: 1, kinds: ["feedback"], test: true },
+          "real-key-0123456789abcdef": { app: "real-app", daily_limit: 100 },
+        }),
+      );
+      expect(keys.get(TEST_KEY)).toBeUndefined();
+      expect(keys.get("real-key-0123456789abcdef")?.app).toBe("real-app");
     });
 
     it.each([

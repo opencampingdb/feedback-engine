@@ -661,6 +661,9 @@ export function parseAppKeys(raw: string): Map<string, AppEntry> {
       });
     }
   }
+  // Contributor records are scoped by app name, so a test key sharing a real app's name would read that app's contributors.
+  const realApps = new Set([...out.values()].filter((entry) => !entry.test).map((entry) => entry.app));
+  for (const [key, entry] of out) if (entry.test && realApps.has(entry.app)) out.delete(key);
   return out;
 }
 
@@ -2072,7 +2075,7 @@ export function createHandler(deps: Deps) {
     }
     if (submission.type === "photo") return { status: 400, body: { error: "invalid", details: ["photos are sent to /v1/photos"] } };
     // Photo items belong to a photo service, and some withhold a photo at once: a test key sends none.
-    if (intake.test && PHOTO_TYPES.has(submission.type)) return { status: 403, body: { error: "test_key_not_allowed" } };
+    if (intake.test && (PHOTO_TYPES.has(submission.type) || isOwnerSubmission(submission))) return { status: 403, body: { error: "test_key_not_allowed" } };
     if (submission.type === "report" && submission.report.source !== undefined) {
       const refused = await sourceRefusal(env.RECENT_LIST, submission.place, submission.report.source);
       if (refused) return refused;
@@ -2576,7 +2579,14 @@ export function createHandler(deps: Deps) {
    * without it each item is a commit of its own and could not be stored all
    * together, so the route answers 404 and the SDK sends one at a time.
    */
-  async function feedbackBatch(request: Request, env: Env, app: AppEntry, cors: Record<string, string>): Promise<Response> {
+  async function feedbackBatch(
+    request: Request,
+    env: Env,
+    app: AppEntry,
+    cors: Record<string, string>,
+    // A test key's further PER_IP tokens, one for each item past the first, so a batch costs what its items sent one by one would.
+    takeTokens?: (count: number) => Promise<boolean>,
+  ): Promise<Response> {
     if (!env.RECENT_LIST) return json(404, { error: "not_found" }, cors);
     const read = await readJsonBody(request, MAX_BATCH_BODY_BYTES);
     if (!read.ok) return json(read.status, read.body, cors);
@@ -2585,6 +2595,7 @@ export function createHandler(deps: Deps) {
     if (typeof body !== "object" || body === null || !Array.isArray(items) || items.length === 0 || items.length > MAX_BATCH_ITEMS) {
       return json(400, { error: "invalid", details: [`items must be 1 to ${MAX_BATCH_ITEMS} submissions`] }, cors);
     }
+    if (takeTokens && !(await takeTokens(items.length - 1))) return limited(60, cors);
     // One idempotency key per item, in the same order, or none at all.
     const keys = (body as { keys?: unknown }).keys;
     if (
@@ -2787,8 +2798,13 @@ export function createHandler(deps: Deps) {
     // The same network as the daily budgets and the public reads count, in a bucket of its own.
     const address = request.headers.get("cf-connecting-ip") ?? "";
     const limitKey = await hashDevice(env.DEVICE_SALT, `test:ip:${networkPrefix(address) ?? address}`);
-    if (!(await env.PER_IP.limit({ key: limitKey })).success) return limited(60, cors);
-    return route === "/v1/feedback/batch" ? feedbackBatch(request, env, app, cors) : feedbackOne(request, env, app, cors);
+    const perIp = env.PER_IP;
+    if (!(await perIp.limit({ key: limitKey })).success) return limited(60, cors);
+    if (route === "/v1/feedback") return feedbackOne(request, env, app, cors);
+    return feedbackBatch(request, env, app, cors, async (count) => {
+      for (let i = 0; i < count; i++) if (!(await perIp.limit({ key: limitKey })).success) return false;
+      return true;
+    });
   }
 
   return async function handle(request: Request, env: Env): Promise<Response> {

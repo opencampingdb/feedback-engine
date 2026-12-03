@@ -66,7 +66,7 @@ Open an issue with the **App key** form in [opencampingdb/feedback-engine](https
 
 To try the SDK before you have a key, use the public test key `ocdb-test-0000000000000000`. It needs no sign up. The intake checks and decides each report, review and check sent with it as it does any app's, and answers the same way: `202` with `live`, or `held` and its reason code, or a refusal such as `400 invalid` with its details. Each answer carries `"test": true`, which the SDK ignores. Nothing sent with the test key is kept or shown to anyone, and none of it reaches the data.
 
-The test key sends feedback only. Photos, owner submissions and attestation answer `403 test_key_not_allowed`, and attestation headers are ignored, so test items are weighed as unattested ones: most fact reports and new places answer `held` with `not_attested`. Checks that call outside services (link lookups, the content check on free text) are left out. The key is shared, so it is limited per network, and past the limit the intake answers `429`.
+The test key sends feedback only. Photos, owner submissions and attestation answer `403 test_key_not_allowed`, and attestation headers are ignored, so test items are weighed as unattested ones: most fact reports and new places answer `held` with `not_attested`. Checks that call outside services (link lookups, the content check on free text) are left out. The key is shared, so it is limited per network, each item of a batch counting once, and past the limit the intake answers `429`.
 
 Once your integration works, ask for your app's own key with the **App key** form and put it in place of the test key. Never ship the test key in a store build.
 
