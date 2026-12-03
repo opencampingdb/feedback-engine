@@ -73,7 +73,8 @@ export interface ReleaseUpdaterOptions {
   /**
    * The record formats (`format_version`) this build can read. A release of
    * a format higher than all of them is not downloaded (`format_unsupported`).
-   * A lower one is read, as CONNECTING.md says.
+   * A lower one is read, as the data repository's
+   * docs/connecting/format-and-updates.md says.
    */
   readableFormats: readonly number[];
   /** Defaults to `DEFAULT_MANIFEST_URL`. */

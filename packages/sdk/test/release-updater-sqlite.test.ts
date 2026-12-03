@@ -59,7 +59,8 @@ async function gzip(bytes: Uint8Array): Promise<Uint8Array> {
 
 /**
  * The adapter an app writes, over node:sqlite: the whole chain in one
- * exclusive transaction, aborting on any conflict, as CONNECTING.md says.
+ * exclusive transaction, aborting on any conflict, as the data repository's
+ * docs/connecting/sqlite-and-changesets.md says.
  */
 function adapterFor(db: Database): ReleaseDatabaseAdapter {
   return {
