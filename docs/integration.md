@@ -1,10 +1,10 @@
 # Integrating with an Expo app
 
-This guide adds Open Camping DB feedback to an Expo (React Native) app with `@opencampingdb/feedback`, SDK 0.32.0. The same client works on the web with a `localStorage` adapter ([On the web](#on-the-web)).
+This guide adds Open Camping DB feedback to an Expo (React Native) app with `@opencampingdb/feedback` from npm. The same client works on the web with a `localStorage` adapter ([On the web](#on-the-web)).
 
 ## Quick start
 
-Get an app key (section 1), build and install the SDK (section 2), then:
+Get an app key (section 1), install the SDK from npm (section 2), then:
 
 ```tsx
 // feedback.ts: make the client once and import it everywhere.
@@ -13,7 +13,7 @@ import * as Application from "expo-application";
 import { createFeedbackClient } from "@opencampingdb/feedback";
 
 export const feedback = createFeedbackClient({
-  endpoint: "https://feedback.example.org", // the intake URL you were given
+  endpoint: "https://ocdb-feedback-intake.scrytch.workers.dev", // Open Camping DB's intake
   appKey: process.env.EXPO_PUBLIC_OCDB_APP_KEY!,
   appVersion: Application.nativeApplicationVersion ?? "0.0.0",
   storage: AsyncStorage,
@@ -60,7 +60,7 @@ Show `ATTRIBUTION` wherever the data appears (section 9). The rest of this guide
 
 ## 1. Get an app key
 
-Open an issue with the **App key** form in [opencampingdb/feedback-engine](https://github.com/opencampingdb/feedback-engine/issues/new/choose), giving your app's name and roughly how many submissions a day you expect. You get an app key and the intake URL. The key ships inside your app, so it is an identifier with a daily limit, not a secret.
+Open an issue with the **App key** form in [opencampingdb/feedback-engine](https://github.com/opencampingdb/feedback-engine/issues/new/choose), giving your app's name and roughly how many submissions a day you expect. You get an app key. The intake is at `https://ocdb-feedback-intake.scrytch.workers.dev`. Reading [the recent list](#the-recent-list) needs no key, so you can try it first. The key ships inside your app, so it is an identifier with a daily limit, not a secret.
 
 ## 2. Install
 
@@ -83,7 +83,7 @@ Make the client once, in a module of its own as the quick start does, and use th
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `endpoint` | required | The intake URL, such as `https://feedback.example.org`. |
+| `endpoint` | required | The intake URL: `https://ocdb-feedback-intake.scrytch.workers.dev` for Open Camping DB. It must be https (plain http only on localhost, 127.0.0.1 or [::1], for an intake run locally), or the client throws. |
 | `appKey` | required | Your app key. |
 | `appVersion` | required | The app's version, sent with every item. |
 | `storage` | required | Where the queue and device id are kept: `getItem`, `setItem` and `removeItem`, sync or async. AsyncStorage fits. |
@@ -467,7 +467,7 @@ await feedback.report({ place: newPlace, report: { kind: "remove", reason: "priv
 A new place, and a change that went live ([Live or held](#live-or-held)), shows to everyone within about 30 seconds of its report, without waiting for the apply run or the next data release:
 
 ```sh
-curl "https://<intake>/v1/places/recent?bbox=146.5,-37.2,147.5,-36.0"
+curl "https://ocdb-feedback-intake.scrytch.workers.dev/v1/places/recent?bbox=146.5,-37.2,147.5,-36.0"
 ```
 
 It needs no app key. `bbox` is optional: west, south, east and north in degrees. The intake grows the box out to whole degrees (`146.5,-37.2,147.5,-36.0` is answered as `146,-38,148,-36`) and caches the answer at the edge for 30 seconds by that box, so the list can hold places a little outside the box you asked for. Draw them or filter them on the phone.
@@ -1197,7 +1197,7 @@ Pass a storage adapter over `localStorage`. The intake answers CORS requests fro
 
 ```ts
 const feedback = createFeedbackClient({
-  endpoint: "https://feedback.example.org",
+  endpoint: "https://ocdb-feedback-intake.scrytch.workers.dev",
   appKey: "your-app-key",
   appVersion: "1.0.0",
   storage: {
@@ -1210,8 +1210,9 @@ const feedback = createFeedbackClient({
 
 ## What changed by version
 
-What an app moving to 0.44.1 needs to know. A minor version (0.37.0) adds a call, option, field or type, and before 1.0.0 may also break something, as noted here. A patch version (0.28.1) is a fix.
+What an app moving to 0.45.0 needs to know. A minor version (0.37.0) adds a call, option, field or type, and before 1.0.0 may also break something, as noted here. A patch version (0.28.1) is a fix.
 
+- **0.45.0.** `createFeedbackClient` and `createPhotoClient` throw when `endpoint` is not an https URL, or carries a user name, password, query or fragment. Plain http is still taken on localhost, 127.0.0.1 and [::1], for an intake run locally. An app already sending to an https intake needs no change.
 - **0.44.1.** An apply that throws after its commit went through (an adapter whose transaction close fails, as expo-sqlite's exclusive transaction can) now answers `updated` when the database is on the manifest's release, instead of downloading the whole database.
 - **0.44.0.** An apply that fails:
   - When the adapter's `applyChangesets` throws, the updater no longer stops with `failed` and `apply`: it downloads the whole database in its place, and the new result field `applyError` holds the error the apply threw. A manifest whose chain failed is remembered, as a mismatch is, so later runs take its whole database without applying the chain again, and when that whole database was downloaded in full and then failed for good (a wrong checksum or gzip, a download longer than the manifest says, or a `read` or `replace` failure on two runs in a row), they answer `failed` with the cause `WholeDatabaseHeld` without downloading it again until the manifest changes ([The release updater](#the-release-updater)). An app that reported `reason: "apply"` should report `applyError` instead.

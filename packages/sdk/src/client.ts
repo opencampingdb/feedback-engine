@@ -1212,6 +1212,9 @@ function createClient(
   if (!Number.isInteger(maxBatchSize) || maxBatchSize < 1 || maxBatchSize > MAX_BATCH_SIZE) {
     throw new Error(`maxBatchSize must be a whole number from 1 to ${MAX_BATCH_SIZE}`);
   }
+  if (!isIntakeEndpoint(options.endpoint)) {
+    throw new Error("endpoint must be an https URL with no user name, password, query or fragment (http only on localhost, 127.0.0.1 or [::1])");
+  }
   const url = `${options.endpoint.replace(/\/+$/, "")}/v1/feedback`;
   const batchUrl = `${url}/batch`;
   // An intake without the batch route (404 or 405) is sent one item at a time from then on.
@@ -2264,6 +2267,17 @@ function createClient(
     progress,
     photoProgress,
   };
+}
+
+/**
+ * Whether `endpoint` is an intake address the client may send to: https, with
+ * no user name, password, query or fragment. Plain http is allowed only on
+ * this machine (localhost, 127.0.0.1 or [::1]), for an intake run locally.
+ */
+function isIntakeEndpoint(endpoint: unknown): boolean {
+  if (typeof endpoint !== "string" || endpoint.length > 2048) return false;
+  if (/^https:\/\/[a-z0-9.-]+(:\d{1,5})?(\/[^\s?#@\\]*)?$/i.test(endpoint)) return true;
+  return /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?(\/[^\s?#@\\]*)?$/i.test(endpoint);
 }
 
 /** A client for Open Camping DB's feedback intake: reports, reviews, checks and owner requests. */
