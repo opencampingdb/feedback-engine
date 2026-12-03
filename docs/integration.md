@@ -1210,8 +1210,9 @@ const feedback = createFeedbackClient({
 
 ## What changed by version
 
-What an app moving to 0.44.0 needs to know. A minor version (0.37.0) adds a call, option, field or type, and before 1.0.0 may also break something, as noted here. A patch version (0.28.1) is a fix.
+What an app moving to 0.44.1 needs to know. A minor version (0.37.0) adds a call, option, field or type, and before 1.0.0 may also break something, as noted here. A patch version (0.28.1) is a fix.
 
+- **0.44.1.** An apply that throws after its commit went through (an adapter whose transaction close fails, as expo-sqlite's exclusive transaction can) now answers `updated` when the database is on the manifest's release, instead of downloading the whole database.
 - **0.44.0.** An apply that fails:
   - When the adapter's `applyChangesets` throws, the updater no longer stops with `failed` and `apply`: it downloads the whole database in its place, and the new result field `applyError` holds the error the apply threw. A manifest whose chain failed is remembered, as a mismatch is, so later runs take its whole database without applying the chain again, and when that whole database was downloaded in full and then failed for good (a wrong checksum or gzip, a download longer than the manifest says, or a `read` or `replace` failure on two runs in a row), they answer `failed` with the cause `WholeDatabaseHeld` without downloading it again until the manifest changes ([The release updater](#the-release-updater)). An app that reported `reason: "apply"` should report `applyError` instead.
 - **0.43.0.** Changesets too large to apply:

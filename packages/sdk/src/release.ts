@@ -608,6 +608,14 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
           try {
             await adapter.applyChangesets(ready);
           } catch (error) {
+            // An adapter whose commit went through and whose close then threw
+            // (expo-sqlite closes its exclusive connection in a finally) is on
+            // the manifest's release already: nothing more to download.
+            const after = await adapter.currentDataVersion().catch(() => dataVersion);
+            if (after === manifest.data_version) {
+              await writeFailed(null);
+              return { status: "updated", dataVersion: after };
+            }
             // The adapter's contract leaves the database on the release it
             // started from, so take the whole database instead: an apply that
             // fails the same way each time would otherwise keep the phone on
@@ -617,7 +625,7 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
             applyError = causeOf(error);
             await writeFailed(applyFailedKey);
             // As the contract says, unless the adapter broke it.
-            dataVersion = await adapter.currentDataVersion().catch(() => dataVersion);
+            dataVersion = after;
           }
           if (!applyError) {
             dataVersion = await orStop("read", () => adapter.currentDataVersion());

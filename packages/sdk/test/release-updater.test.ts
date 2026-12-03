@@ -339,6 +339,25 @@ describe("createReleaseUpdater: failures leave the release", () => {
     expect(state.replaced).toEqual([v(3)]);
   });
 
+  it("reports updated, and downloads nothing more, when the apply throws after its commit went through", async () => {
+    const served = await release(3, chain(0, 3));
+    const { fetch, requests } = fakeFetch(served);
+    const { adapter, state } = fakeDatabase({ dataVersion: v(0), layout: 1 });
+    const closing = {
+      ...adapter,
+      applyChangesets: async (chain: readonly Uint8Array[]) => {
+        await adapter.applyChangesets(chain);
+        throw new Error("close failed");
+      },
+    };
+    const updater = updaterFor(closing, fetch);
+
+    expect(await updater.update()).toEqual({ status: "updated", dataVersion: v(3) });
+    expect(state.replaced).toEqual([]);
+    expect(requests.some((url) => url.endsWith("/ocdb.sqlite.gz"))).toBe(false);
+    expect(await updater.update()).toEqual({ status: "up_to_date", dataVersion: v(3) });
+  });
+
   it("keeps the old database when the replace fails", async () => {
     const served = await release(3, []);
     const { fetch } = fakeFetch(served);
