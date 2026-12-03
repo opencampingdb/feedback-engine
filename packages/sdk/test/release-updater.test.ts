@@ -547,6 +547,73 @@ describe("createReleaseUpdater: an apply that throws", () => {
     expect(state.chains).toEqual([3]);
   });
 
+  it("holds a whole database longer than the manifest says at once", async () => {
+    const served = await release(3, chain(0, 3));
+    const database = served.manifest.database;
+    const { fetch: serve, requests } = fakeFetch(served);
+    // More bytes than the manifest names, as a server that appends a page to the file: downloading again gives the same.
+    const fetch: ReleaseFetchLike = async (url, init) => {
+      const res = await serve(url, init);
+      if (url !== database.url) return res;
+      const full = new Uint8Array(await res.arrayBuffer());
+      const bytes = new Uint8Array(full.length + 10);
+      bytes.set(full);
+      return { ...res, arrayBuffer: async () => bytes.buffer };
+    };
+    const { storage } = memoryStorage();
+    const { adapter, state } = refusingDatabase();
+
+    expect(await updaterFor(adapter, fetch, { storage }).update()).toEqual({
+      status: "failed",
+      dataVersion: v(0),
+      reason: "checksum",
+      cause: { name: "SizeMismatch", message: `${database.url} is ${database.bytes + 10} bytes, the manifest says ${database.bytes}` },
+      applyError,
+    });
+    const first = requests.length;
+
+    expect(await updaterFor(adapter, fetch, { storage }).update()).toMatchObject({ status: "failed", reason: "checksum", cause: { name: "WholeDatabaseHeld" } });
+    expect(requests.slice(first)).toEqual([MANIFEST_URL]);
+    expect(state.chains).toEqual([3]);
+  });
+
+  it("holds the whole database when a read and a replace fail by turns", async () => {
+    const served = await release(3, chain(0, 3));
+    const { fetch, requests } = fakeFetch(served);
+    const { storage } = memoryStorage();
+    const { adapter: refusing, state } = refusingDatabase();
+    // A replace that fails, then one that passes with a read after it that fails, and so on.
+    let turn = 0;
+    let readFails = false;
+    const adapter = {
+      ...refusing,
+      currentDataVersion: async () => {
+        if (readFails) {
+          readFails = false;
+          throw new Error("disk I/O error");
+        }
+        return refusing.currentDataVersion();
+      },
+      replaceDatabase: async () => {
+        if (turn++ % 2 === 0) throw new Error("database or disk is full");
+        readFails = true;
+      },
+    };
+
+    expect(await updaterFor(adapter, fetch, { storage }).update()).toMatchObject({ status: "failed", reason: "replace", applyError });
+    expect(await updaterFor(adapter, fetch, { storage }).update()).toMatchObject({ status: "failed", reason: "read", cause: { name: "Error", message: "disk I/O error" } });
+    const first = requests.length;
+
+    expect(await updaterFor(adapter, fetch, { storage }).update()).toEqual({
+      status: "failed",
+      dataVersion: v(0),
+      reason: "read",
+      cause: { name: "WholeDatabaseHeld", message: expect.stringContaining("not downloaded again until the manifest changes") },
+    });
+    expect(requests.slice(first)).toEqual([MANIFEST_URL]);
+    expect(state.chains).toEqual([3]);
+  });
+
   it("downloads the whole database again after a replace that failed once, as on a locked database", async () => {
     const served = await release(3, chain(0, 3));
     const { fetch, requests } = fakeFetch(served);

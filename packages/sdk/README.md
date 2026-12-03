@@ -104,7 +104,7 @@ A patch version (0.28.1) is a fix or a small change to an existing call. A minor
 
 This is 0.44.0. What an app moving to it needs to know (0.38.0 to 0.40.0 are in [What changed by version](https://github.com/opencampingdb/feedback-engine/blob/main/docs/integration.md#what-changed-by-version)):
 
-- When the adapter's `applyChangesets` throws, the release updater downloads the whole database in its place instead of stopping with `failed` and `apply`, and the new result field `applyError` holds the error. A manifest whose chain failed is not applied again: later runs take its whole database, and do not download that again after it was downloaded in full and failed for good, such as the same replace failure twice (`WholeDatabaseHeld`).
+- When the adapter's `applyChangesets` throws, the release updater downloads the whole database in its place instead of stopping with `failed` and `apply`, and the new result field `applyError` holds the error. A manifest whose chain failed is not applied again: later runs take its whole database, and do not download that again after it was downloaded in full and failed for good, such as a read or replace failure on two runs in a row, or a download longer than the manifest says (`WholeDatabaseHeld`).
 
 What an app moving to 0.43.0 needed to know:
 

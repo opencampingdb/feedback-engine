@@ -204,6 +204,8 @@ class UpdateStopped extends Error {
   constructor(
     readonly reason: ReleaseUpdateReason,
     readonly detail: ReleaseUpdateCause,
+    /** A download that stopped short of the manifest's size, which another try can complete. */
+    readonly stoppedShort = false,
   ) {
     super(reason);
   }
@@ -410,7 +412,10 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
     } catch (error) {
       throw new UpdateStopped("network", causeOf(error));
     }
-    if (gz.length !== file.bytes) throw stopped("checksum", "SizeMismatch", `${file.url} is ${gz.length} bytes, the manifest says ${file.bytes}`);
+    if (gz.length !== file.bytes) {
+      const { reason, detail } = stopped("checksum", "SizeMismatch", `${file.url} is ${gz.length} bytes, the manifest says ${file.bytes}`);
+      throw new UpdateStopped(reason, detail, gz.length < file.bytes);
+    }
     if (sha256HexBytes(gz) !== file.sha256.toLowerCase()) throw stopped("checksum", "ChecksumMismatch", `${file.url} does not match the manifest's SHA-256`);
     // A gzip file ends with its unpacked size modulo 2^32 (RFC 1952, ISIZE): a
     // file over the limit is dropped without gunzipping it.
@@ -469,13 +474,16 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
   // <database sha256>`, a manifest whose whole database, taken after its changesets failed to
   // apply, was downloaded and then failed with <reason>, so it is not downloaded again. Or, as
   // `once <reason> <data_version> <database sha256>`, one whose whole database failed with a
-  // <reason> that is held only when it happens a second time; its changesets are not applied again.
+  // read or replace <reason>, held when a read or a replace fails again; its changesets are not
+  // applied again.
   const FAILED_KEY = "ocdb.release.failed";
   // Failures of a whole database that was downloaded in full, held at once: the bytes the
-  // manifest names are wrong. A download that stopped short (SizeMismatch) is not held.
+  // manifest names are wrong, as a download longer than the manifest's size is. A download
+  // that stopped short of it (a SizeMismatch with fewer bytes) is not held.
   const HELD_AT_ONCE = ["checksum", "gunzip"] as const;
-  // Failures of the app's database that can pass, as "database is locked" does: held when the
-  // same reason fails twice for the same manifest. A network failure is never held.
+  // Failures of the app's database that can pass, as "database is locked" does: held when one
+  // of them fails twice in a row for the same manifest, a read and a replace counting as the
+  // same failure. A network failure is never held.
   const HELD_ON_REPEAT = ["read", "replace"] as const;
   const HELD_REASONS: readonly string[] = [...HELD_AT_ONCE, ...HELD_ON_REPEAT];
   let failedRelease: string | null | undefined;
@@ -646,11 +654,13 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
       // remember it, so a phone whose disk is full does not download it on every run. A newer
       // manifest, which a release brings several times a day, tries again.
       if (wholeAfterApply !== undefined) {
-        if ((HELD_AT_ONCE as readonly string[]).includes(reason) && cause.name !== "SizeMismatch") {
+        if ((HELD_AT_ONCE as readonly string[]).includes(reason) && !(error instanceof UpdateStopped && error.stoppedShort)) {
           await writeFailed(`whole ${reason} ${wholeAfterApply}`);
         } else if ((HELD_ON_REPEAT as readonly string[]).includes(reason)) {
-          const once = `once ${reason} ${wholeAfterApply}`;
-          await writeFailed((await readFailed()) === once ? `whole ${reason} ${wholeAfterApply}` : once);
+          // A read and a replace are one failure of the app's database: either after the other holds it.
+          const before = await readFailed();
+          const again = HELD_ON_REPEAT.some((r) => before === `once ${r} ${wholeAfterApply}`);
+          await writeFailed(again ? `whole ${reason} ${wholeAfterApply}` : `once ${reason} ${wholeAfterApply}`);
         }
       }
       return { status: "failed", dataVersion: now, reason, cause, ...(applyError ? { applyError } : {}) };
