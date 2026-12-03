@@ -158,7 +158,9 @@ export interface Env {
    * `requires_visited_nearby` and `contributor_daily_limit`. A key for a
    * website sets `requires_human_check` with `human_check` (its Turnstile
    * secret and hostnames) in place of attestation, and may limit itself to
-   * some report kinds with `report_kinds`.
+   * some report kinds with `report_kinds`. A test key sets `"test": true`
+   * with `kinds` `["feedback"]`: its feedback is checked and answered, and
+   * nothing is kept (see AppEntry.test).
    */
   APP_KEYS: string;
   /** Secret. Salt for hashing device ids. */
@@ -440,7 +442,36 @@ interface AppEntry {
    * the same contributor, action and photo (`signContributorProof`).
    */
   contributor_proof_key?: string;
+  /**
+   * A test key, which may be public: `POST /v1/feedback` and
+   * `POST /v1/feedback/batch` check each item and answer as for any key, with
+   * `"test": true`, and keep nothing, count nothing and call no outside
+   * service. Every other route answers `403 test_key_not_allowed`. Limited
+   * per client network by PER_IP, and answered 503 without it. Only with
+   * `kinds` `["feedback"]`, and never with attestation, a human check,
+   * `owner_check` or photo passes.
+   */
+  test?: true;
 }
+
+/** Feedback types that belong to a photo service, which a test key may not send. */
+const PHOTO_TYPES: ReadonlySet<string> = new Set(["photo", "photo_report", "photo_erasure", "photo_removal", "photo_vote", "photo_hero"]);
+
+/** The fetch a test key's checks get: a test key calls no outside service, so it never answers. */
+const NO_OUTSIDE_CALLS: Fetch = () => Promise.reject(new Error("a test key calls no outside service"));
+
+/**
+ * A test key's daily counters: none. A count asked of it throws, so a count
+ * missed in test mode fails loudly instead of writing. Nothing is counted, so
+ * there is nothing to give back.
+ */
+const NO_COUNTS: CountSession = {
+  reserve: () => Promise.reject(new Error("a test key counts nothing")),
+  retryAfter: () => Promise.reject(new Error("a test key counts nothing")),
+  check: () => Promise.reject(new Error("a test key counts nothing")),
+  settle: async () => undefined,
+  giveBack: async () => undefined,
+};
 
 const REPORT_KIND_SET: ReadonlySet<string> = new Set(REPORT_KINDS);
 
@@ -539,6 +570,8 @@ export function parseAppKeys(raw: string): Map<string, AppEntry> {
   const out = new Map<string, AppEntry>();
   if (typeof parsed !== "object" || parsed === null) return out;
   for (const [key, value] of Object.entries(parsed)) {
+    // A value that is not an object is no entry: skip it rather than fail every key.
+    if (typeof value !== "object" || value === null) continue;
     const entry = value as Partial<AppEntry>;
     const kindsValid =
       entry.kinds === undefined ||
@@ -566,6 +599,21 @@ export function parseAppKeys(raw: string): Map<string, AppEntry> {
       (entry.requires_human_check === undefined ||
         entry.requires_human_check === false ||
         (entry.requires_human_check === true && humanCheck !== undefined && entry.requires_attestation !== true));
+    // A test key sends feedback only, and nothing that attests, checks a human or reaches photos or owners.
+    const testValid =
+      entry.test === undefined ||
+      (entry.test as unknown) === false ||
+      (entry.test === true &&
+        Array.isArray(entry.kinds) &&
+        entry.kinds.length === 1 &&
+        entry.kinds[0] === "feedback" &&
+        entry.requires_attestation === undefined &&
+        entry.ios === undefined &&
+        entry.android === undefined &&
+        entry.requires_human_check === undefined &&
+        entry.human_check === undefined &&
+        entry.owner_check === undefined &&
+        entry.photo_pass_unattested === undefined);
     const reportKindsValid =
       entry.report_kinds === undefined ||
       (Array.isArray(entry.report_kinds) && entry.report_kinds.length > 0 && entry.report_kinds.every((k) => typeof k === "string" && REPORT_KIND_SET.has(k)));
@@ -585,7 +633,8 @@ export function parseAppKeys(raw: string): Map<string, AppEntry> {
       androidValid &&
       attestValid &&
       humanValid &&
-      reportKindsValid
+      reportKindsValid &&
+      testValid
     ) {
       out.set(key, {
         app: entry.app,
@@ -610,9 +659,18 @@ export function parseAppKeys(raw: string): Map<string, AppEntry> {
         ...(entry.contributor_daily_limit !== undefined ? { contributor_daily_limit: entry.contributor_daily_limit } : {}),
         ...(entry.photo_pass_unattested ? { photo_pass_unattested: true } : {}),
         ...(entry.contributor_proof_key !== undefined ? { contributor_proof_key: entry.contributor_proof_key } : {}),
+        ...(entry.test === true ? { test: true as const } : {}),
       });
     }
   }
+  // Contributor records are scoped by app name, so a test key sharing a real app's name would read that app's contributors.
+  // Every name another entry gives counts, even one that did not parse, so a typo never leaves a real app's name open.
+  const realApps = new Set(
+    Object.values(parsed)
+      .filter((value) => typeof value === "object" && value !== null && (value as { test?: unknown }).test !== true)
+      .map((value) => (value as { app?: unknown }).app),
+  );
+  for (const [key, entry] of out) if (entry.test && realApps.has(entry.app)) out.delete(key);
   return out;
 }
 
@@ -819,6 +877,13 @@ function humanCheckOutcome(result: HumanCheckResult): { humanChecked: true } | {
   if (result.ok) return { humanChecked: true };
   if (result.error === "unavailable") return { status: 503, body: { error: "unavailable" }, headers: { "retry-after": "60" } };
   return { dropped: result.error };
+}
+
+/** A test key's answer with `"test": true` added, and to each item of a batch's answer. */
+async function markTest(response: Response, batch: boolean): Promise<Response> {
+  const body = (await response.json()) as Record<string, unknown>;
+  const items = batch && response.status === 200 && Array.isArray(body.items) ? { items: (body.items as Record<string, unknown>[]).map((item) => ({ ...item, test: true })) } : {};
+  return new Response(JSON.stringify({ ...body, ...items, test: true }), { status: response.status, headers: response.headers });
 }
 
 /** Over a daily limit: 429, with the seconds until the counters reset. */
@@ -1970,6 +2035,8 @@ export function createHandler(deps: Deps) {
     counts: CountSession;
     decided: DecidedInRequest;
     nextId: () => string;
+    /** A test key's request (AppEntry.test): decided as any other, and nothing is written, counted or sent out. */
+    test: boolean;
   }
 
   /**
@@ -1988,7 +2055,9 @@ export function createHandler(deps: Deps) {
     // Cloudflare sets CF-Connecting-IP to the client address. Only a salted hash of its network is kept.
     const network = networkPrefix(request.headers.get("cf-connecting-ip") ?? "");
     const origin = network === undefined ? undefined : await hashDevice(env.DEVICE_SALT, `ip:${network}`);
-    return { request, env, app, nowMs, received, day, origin, counts: countSession(countStore(env), day, nowMs), decided: noneDecided(), ...how };
+    const test = app.test === true;
+    const counts = test ? NO_COUNTS : countSession(countStore(env), day, nowMs);
+    return { request, env, app, nowMs, received, day, origin, counts, decided: noneDecided(), test, ...how };
   }
 
   /**
@@ -2012,6 +2081,8 @@ export function createHandler(deps: Deps) {
       return { status: 400, body: { error: "type_not_allowed_in_batch" } };
     }
     if (submission.type === "photo") return { status: 400, body: { error: "invalid", details: ["photos are sent to /v1/photos"] } };
+    // Photo items belong to a photo service, and some withhold a photo at once: a test key sends none.
+    if (intake.test && (PHOTO_TYPES.has(submission.type) || isOwnerSubmission(submission))) return { status: 403, body: { error: "test_key_not_allowed" } };
     if (submission.type === "report" && submission.report.source !== undefined) {
       const refused = await sourceRefusal(env.RECENT_LIST, submission.place, submission.report.source);
       if (refused) return refused;
@@ -2178,29 +2249,34 @@ export function createHandler(deps: Deps) {
         if (nowMs - Date.parse(target.added) > WITHDRAW_WINDOW_MS) return { status: 409, body: { error: "withdraw_window_closed" } };
       }
     }
-    // A report about a place the intake knows (in the place index or the recent list) is part of
-    // the device's edit of that place today: only the first counts against the device's and the
-    // contributor's day. An intake without D1 cannot tell which places exist and gives it to every place.
-    const reportPlace =
-      !isOwner && (submission as FeedbackSubmission).type === "report" && typeof (submission as FeedbackSubmission).place === "string"
-        ? ((submission as FeedbackSubmission).place as string)
-        : undefined;
-    // So is a report about a new place the device added today, listed or held.
-    const known =
-      reportPlace !== undefined &&
-      (!env.RECENT_LIST ||
-        target !== undefined ||
-        (await getIndexedPlace(env.RECENT_LIST, reportPlace).catch(() => undefined)) !== undefined ||
-        (await isOwnNewPlace(env.RECENT_LIST, day, device, reportPlace).catch(() => false)));
-    const editedPlace = known ? reportPlace : undefined;
-    const limit = await intake.counts.check(
-      itemCounters(day, device, app.app, isOwner ? (app.owner_daily_limit ?? app.daily_limit) : app.daily_limit, kind, origin, extra),
-      editedPlace === undefined ? undefined : { deviceHash: device, place: editedPlace },
-    );
-    if (!limit.allowed) return rateLimited(limit.retryAfter);
-    // Past the day's new places, this count refuses nothing: the place is stored and held for review.
-    // It is not counted then, so the count stays at the limit.
-    const pastNewPlaceCap = newPlaceCounter !== undefined && !(await intake.counts.check([newPlaceCounter])).allowed;
+    // A test key counts nothing (its requests are limited per network by PER_IP), so it is never over a
+    // daily limit and never past the day's new places.
+    let pastNewPlaceCap = false;
+    if (!intake.test) {
+      // A report about a place the intake knows (in the place index or the recent list) is part of
+      // the device's edit of that place today: only the first counts against the device's and the
+      // contributor's day. An intake without D1 cannot tell which places exist and gives it to every place.
+      const reportPlace =
+        !isOwner && (submission as FeedbackSubmission).type === "report" && typeof (submission as FeedbackSubmission).place === "string"
+          ? ((submission as FeedbackSubmission).place as string)
+          : undefined;
+      // So is a report about a new place the device added today, listed or held.
+      const known =
+        reportPlace !== undefined &&
+        (!env.RECENT_LIST ||
+          target !== undefined ||
+          (await getIndexedPlace(env.RECENT_LIST, reportPlace).catch(() => undefined)) !== undefined ||
+          (await isOwnNewPlace(env.RECENT_LIST, day, device, reportPlace).catch(() => false)));
+      const editedPlace = known ? reportPlace : undefined;
+      const limit = await intake.counts.check(
+        itemCounters(day, device, app.app, isOwner ? (app.owner_daily_limit ?? app.daily_limit) : app.daily_limit, kind, origin, extra),
+        editedPlace === undefined ? undefined : { deviceHash: device, place: editedPlace },
+      );
+      if (!limit.allowed) return rateLimited(limit.retryAfter);
+      // Past the day's new places, this count refuses nothing: the place is stored and held for review.
+      // It is not counted then, so the count stays at the limit.
+      pastNewPlaceCap = newPlaceCounter !== undefined && !(await intake.counts.check([newPlaceCounter])).allowed;
+    }
 
     const id = `fb_${intake.nextId()}`;
     const fileFor = (stored: unknown) => ({ id, path: `pending/${day}/${id}.json`, content: `${JSON.stringify(stored, null, 2)}\n` });
@@ -2261,8 +2337,9 @@ export function createHandler(deps: Deps) {
     // The repeated text check, with the AI and VECTORIZE bindings and RECENT_LIST, run once for the item.
     // One source is one client network, or the device when the network is not known.
     let repeatedOnce: Promise<RepeatedResult> | undefined;
+    // A test key leaves it out: it embeds the text with Workers AI and stores it in Vectorize and D1.
     const repeated =
-      env.RECENT_LIST && env.AI && env.VECTORIZE
+      env.RECENT_LIST && env.AI && env.VECTORIZE && !intake.test
         ? () =>
             (repeatedOnce ??= checkRepeated(
               { ai: env.AI!, index: env.VECTORIZE!, db: env.RECENT_LIST!, now: deps.now },
@@ -2299,7 +2376,16 @@ export function createHandler(deps: Deps) {
                 (r) => r.allowed,
                 () => false,
               );
-      const checks = createChecks({ db, fetch: deps.fetch, urlhausKey: env.URLHAUS_KEY, ai: env.AI, now: deps.now, linkLookup, repeated });
+      // A test key's checks run the intake's own rules and read the day's live changes, and stop there:
+      // without URLhaus and Workers AI (both outside, and the AI paid for) a link or free text is
+      // answered as on an intake without them (`check_unavailable`), and the link lookup count, the
+      // repeated text check and the live change an item that passes takes are left out, since they
+      // write. An item the rules hold keeps the rules' reason: its links are not looked up, as when
+      // URLhaus could not answer. A test key is never attested, so the rules hold almost every item
+      // before the checks are reached.
+      const checks = intake.test
+        ? createChecks({ db, fetch: NO_OUTSIDE_CALLS, now: deps.now, dryRun: true })
+        : createChecks({ db, fetch: deps.fetch, urlhausKey: env.URLHAUS_KEY, ai: env.AI, now: deps.now, linkLookup, repeated });
       decision = await decideAtSendTime({
         db,
         checks,
@@ -2307,7 +2393,9 @@ export function createHandler(deps: Deps) {
         submission: submission as FeedbackSubmission,
         contributor: who,
         decided: intake.decided,
-        website: { fetch: (url, init) => deps.fetch(url, init), timeoutMs: deps.contactCheckMs ?? SEND_TIME_BUDGET_MS },
+        // A test key reads no place's website: an attested contact waits for the apply (`contact_check`),
+        // as when the website did not show it in time. A test key is never attested, so it never gets that far.
+        ...(intake.test ? {} : { website: { fetch: (url: string, init?: RequestInit) => deps.fetch(url, init), timeoutMs: deps.contactCheckMs ?? SEND_TIME_BUDGET_MS } }),
         placeGeometry: (p) => geometryAt(env.PLACE_GEOMETRY, p),
         pastNewPlaceCap,
       }).catch((error: unknown) => {
@@ -2319,7 +2407,9 @@ export function createHandler(deps: Deps) {
       stored.intake = decision.linksPassed && answer.state === "held" ? { ...answer, links: "passed" } : answer;
       // The items after it in a batch are decided as if it were stored already.
       decision.addToDecided?.(intake.decided);
-    } else if (stored.type === "review") {
+    } else if (stored.type === "review" && !intake.test) {
+      // A test key's review is not sent to Llama Guard (paid for). Its answer is the same either way:
+      // the hold is stored with the item, never answered.
       // The apply decides a review. One repeated across sources, one Llama Guard calls unsafe (drugs,
       // violence, sexual content), or one a check could not read, goes to a person.
       const found = repeated ? await repeated() : undefined;
@@ -2329,7 +2419,7 @@ export function createHandler(deps: Deps) {
     // An item decided without the checks still leaves its text for the items after it.
     if (repeated) await repeated();
 
-    const writes = env.RECENT_LIST
+    const writes = env.RECENT_LIST && !intake.test
       ? [
           ...(decision ? decision.writes(env.RECENT_LIST) : []),
           // Where the item is, for GET /v1/feedback/progress: written with it, in the same batch.
@@ -2346,6 +2436,7 @@ export function createHandler(deps: Deps) {
       answer: state ? { id, ...state } : { id },
       // The item is stored already, so a failed write here still reaches the apply run.
       after: async () => {
+        if (intake.test) return;
         if (env.RECENT_LIST) {
           await updateRecent(env.RECENT_LIST, submission as FeedbackSubmission, { id, received, device, origin: stored.origin, target }).catch(() => undefined);
         }
@@ -2495,7 +2586,14 @@ export function createHandler(deps: Deps) {
    * without it each item is a commit of its own and could not be stored all
    * together, so the route answers 404 and the SDK sends one at a time.
    */
-  async function feedbackBatch(request: Request, env: Env, app: AppEntry, cors: Record<string, string>): Promise<Response> {
+  async function feedbackBatch(
+    request: Request,
+    env: Env,
+    app: AppEntry,
+    cors: Record<string, string>,
+    // A test key's further PER_IP tokens, one for each item past the first, so a batch costs what its items sent one by one would.
+    takeTokens?: (count: number) => Promise<boolean>,
+  ): Promise<Response> {
     if (!env.RECENT_LIST) return json(404, { error: "not_found" }, cors);
     const read = await readJsonBody(request, MAX_BATCH_BODY_BYTES);
     if (!read.ok) return json(read.status, read.body, cors);
@@ -2504,6 +2602,7 @@ export function createHandler(deps: Deps) {
     if (typeof body !== "object" || body === null || !Array.isArray(items) || items.length === 0 || items.length > MAX_BATCH_ITEMS) {
       return json(400, { error: "invalid", details: [`items must be 1 to ${MAX_BATCH_ITEMS} submissions`] }, cors);
     }
+    if (takeTokens && !(await takeTokens(items.length - 1))) return limited(60, cors);
     // One idempotency key per item, in the same order, or none at all.
     const keys = (body as { keys?: unknown }).keys;
     if (
@@ -2523,8 +2622,8 @@ export function createHandler(deps: Deps) {
     if ("status" in screened) return json(screened.status, screened.body, { ...cors, ...screened.headers });
     const { humanChecked, dropped } = screened;
     const nowMs = deps.now();
-    // Items sent before, whose answers were lost, are answered as they were the first time.
-    const kept = keys ? await keptAnswers(env.RECENT_LIST, app.app, keys as string[]) : new Map<string, never>();
+    // Items sent before, whose answers were lost, are answered as they were the first time. A test key keeps none.
+    const kept = keys && !app.test ? await keptAnswers(env.RECENT_LIST, app.app, keys as string[]) : new Map<string, never>();
     const intake = await newIntake(request, env, app, nowMs, { batch: { proof, ...screened }, nextId: orderedUlids(nowMs, deps.randomBytes) });
     // Each item is measured as sent, as POST /v1/feedback measures its body, so an item is too
     // large in a batch exactly when it would be alone.
@@ -2553,7 +2652,8 @@ export function createHandler(deps: Deps) {
       // other sender of the app shares, and its items are each refused as they would be alone.
       // An app over its daily limit is refused as a whole, as one item would be.
       // A batch dropped silently is counted against no limit, so it holds up no one else's count.
-      let room = dropped ? 0 : waiting;
+      // Nor is a test key's batch: it counts nothing (NO_COUNTS).
+      let room = dropped || app.test ? 0 : waiting;
       if (room > 0 && intake.origin !== undefined) room = await intake.counts.reserve([{ key: `n:${intake.day}:${intake.origin}`, limit: ORIGIN_DAILY_LIMIT }], room);
       const appCounter = { key: `a:${intake.day}:${app.app}`, limit: app.daily_limit };
       if (room > 0 && (await intake.counts.reserve([appCounter], room)) === 0) {
@@ -2563,7 +2663,8 @@ export function createHandler(deps: Deps) {
       }
       for (const [i, item] of items.entries()) {
         if (answers[i] !== undefined) continue;
-        const answer = withKey(env.RECENT_LIST, app, (keys as string[] | undefined)?.[i], at, await admit(intake, item));
+        const itemAnswer = await admit(intake, item);
+        const answer = app.test ? itemAnswer : withKey(env.RECENT_LIST, app, (keys as string[] | undefined)?.[i], at, itemAnswer);
         answers[i] = answer;
         if ("file" in answer) admitted.push(answer);
         else if ("dropped" in answer) droppedItems.push(answer);
@@ -2574,6 +2675,14 @@ export function createHandler(deps: Deps) {
       await releaseSlots(env, admitted);
       throw error;
     }
+    const answerOf = (a: Admitted | Dropped | ItemAnswer | undefined) => {
+      if (a === undefined) throw new Error("every item is answered");
+      if ("file" in a || "dropped" in a) return { status: 202, ...a.answer };
+      const retry = a.headers?.["retry-after"];
+      return { status: a.status, ...a.body, ...(a.status === 429 && retry ? { retry_after: Number(retry) } : {}) };
+    };
+    // A test key's items are answered as they were decided, and nothing is stored.
+    if (app.test) return json(200, { items: answers.map(answerOf) }, cors);
     try {
       await storeAdmitted(env, admitted);
     } catch {
@@ -2587,13 +2696,7 @@ export function createHandler(deps: Deps) {
       .catch((error: unknown) => console.warn(`giving back reserved counts failed: ${String(error)}`));
     for (const item of admitted) await item.after();
     await storeDropped(env, intake.day, droppedItems);
-    const out = answers.map((a) => {
-      if (a === undefined) throw new Error("every item is answered");
-      if ("file" in a || "dropped" in a) return { status: 202, ...a.answer };
-      const retry = a.headers?.["retry-after"];
-      return { status: a.status, ...a.body, ...(a.status === 429 && retry ? { retry_after: Number(retry) } : {}) };
-    });
-    return json(200, { items: out }, cors);
+    return json(200, { items: answers.map(answerOf) }, cors);
   }
 
   // One GitHub App client for the isolate, so its installation token is kept between owner checks,
@@ -2641,6 +2744,74 @@ export function createHandler(deps: Deps) {
     if (ownerAnswers.size >= OWNER_ANSWERS_KEPT) ownerAnswers.clear();
     ownerAnswers.set(cacheKey, { owner, until: nowMs + OWNER_ANSWER_TTL_MS });
     return json(200, { owner }, cors);
+  }
+
+  /** `POST /v1/feedback`: one feedback or owner submission, taken by `admit` and stored. */
+  async function feedbackOne(request: Request, env: Env, app: AppEntry, cors: Record<string, string>): Promise<Response> {
+    const read = await readJsonBody(request, MAX_BODY_BYTES);
+    if (!read.ok) return json(read.status, read.body, cors);
+    const { text, body } = read;
+    const nowMs = deps.now();
+    // A submission sent again after its answer was lost gets the first answer, and nothing is stored or counted.
+    const key = requestKey(request);
+    if (key === "invalid") return json(400, { error: "invalid", details: [INVALID_KEY] }, cors);
+    // A test key keeps no answers, so it has none to give back.
+    if (key && env.RECENT_LIST && !app.test) {
+      const kept = (await keptAnswers(env.RECENT_LIST, app.app, [key])).get(key);
+      if (kept) return json(kept.status, kept.body, cors);
+    }
+    const intake = await newIntake(request, env, app, nowMs, { text, nextId: () => ulid(nowMs, deps.randomBytes) });
+    let admitted: Admitted | Dropped | ItemAnswer;
+    try {
+      admitted = await admit(intake, body);
+    } catch (error) {
+      await intake.counts.giveBack().catch(() => undefined);
+      if (error instanceof CountUnavailable) return storageUnavailable(cors);
+      throw error;
+    }
+    // A test key's item is answered as it was decided, and nothing is stored.
+    if (app.test) {
+      if ("file" in admitted || "dropped" in admitted) return json(202, admitted.answer, cors);
+      return json(admitted.status, admitted.body, { ...cors, ...admitted.headers });
+    }
+    const item = withKey(env.RECENT_LIST, app, key, new Date(nowMs).toISOString(), admitted);
+    if ("dropped" in item) {
+      await storeDropped(env, intake.day, [item]);
+      return json(202, item.answer, cors);
+    }
+    if (!("file" in item)) return json(item.status, item.body, { ...cors, ...item.headers });
+    try {
+      await storeAdmitted(env, [item]);
+    } catch {
+      // An item that is not stored gives its daily counts and its live change back.
+      await intake.counts.giveBack().catch(() => undefined);
+      await releaseSlots(env, [item]);
+      return storageUnavailable(cors);
+    }
+    await item.after();
+    return json(202, item.answer, cors);
+  }
+
+  /**
+   * A request with a test key (AppEntry.test). Only the two feedback routes
+   * take one, limited per client network with the PER_IP binding and never
+   * without it. Every answer carries `"test": true`, as does each item of a
+   * batch.
+   */
+  async function testRequest(request: Request, env: Env, app: AppEntry, route: string, cors: Record<string, string>): Promise<Response> {
+    if (route !== "/v1/feedback" && route !== "/v1/feedback/batch") return json(403, { error: "test_key_not_allowed" }, cors);
+    // Never unlimited: without the binding a test key is turned away, and it uses no daily counter.
+    if (!env.PER_IP) return unavailable(cors);
+    // The same network as the daily budgets and the public reads count, in a bucket of its own.
+    const address = request.headers.get("cf-connecting-ip") ?? "";
+    const limitKey = await hashDevice(env.DEVICE_SALT, `test:ip:${networkPrefix(address) ?? address}`);
+    const perIp = env.PER_IP;
+    if (!(await perIp.limit({ key: limitKey })).success) return limited(60, cors);
+    if (route === "/v1/feedback") return feedbackOne(request, env, app, cors);
+    return feedbackBatch(request, env, app, cors, async (count) => {
+      for (let i = 0; i < count; i++) if (!(await perIp.limit({ key: limitKey })).success) return false;
+      return true;
+    });
   }
 
   return async function handle(request: Request, env: Env): Promise<Response> {
@@ -2754,6 +2925,7 @@ export function createHandler(deps: Deps) {
     }
     const app = apps.get(request.headers.get("x-app-key") ?? "");
     if (!app) return json(401, { error: "invalid_app_key" }, cors);
+    if (app.test) return markTest(await testRequest(request, env, app, route, cors), route === "/v1/feedback/batch");
 
     if (route === "/v1/owner/check") return ownerCheck(request, env, app, cors);
     if (route === "/v1/photos") return photo(request, env, app, cors);
@@ -2767,42 +2939,7 @@ export function createHandler(deps: Deps) {
       return route === "/v1/attest/register" ? register(request, env, app, read.text, cors) : photoPass(request, env, app, read.text, cors);
     }
 
-    const read = await readJsonBody(request, MAX_BODY_BYTES);
-    if (!read.ok) return json(read.status, read.body, cors);
-    const { text, body } = read;
-    const nowMs = deps.now();
-    // A submission sent again after its answer was lost gets the first answer, and nothing is stored or counted.
-    const key = requestKey(request);
-    if (key === "invalid") return json(400, { error: "invalid", details: [INVALID_KEY] }, cors);
-    if (key && env.RECENT_LIST) {
-      const kept = (await keptAnswers(env.RECENT_LIST, app.app, [key])).get(key);
-      if (kept) return json(kept.status, kept.body, cors);
-    }
-    const intake = await newIntake(request, env, app, nowMs, { text, nextId: () => ulid(nowMs, deps.randomBytes) });
-    let admitted: Admitted | Dropped | ItemAnswer;
-    try {
-      admitted = await admit(intake, body);
-    } catch (error) {
-      await intake.counts.giveBack().catch(() => undefined);
-      if (error instanceof CountUnavailable) return storageUnavailable(cors);
-      throw error;
-    }
-    const item = withKey(env.RECENT_LIST, app, key, new Date(nowMs).toISOString(), admitted);
-    if ("dropped" in item) {
-      await storeDropped(env, intake.day, [item]);
-      return json(202, item.answer, cors);
-    }
-    if (!("file" in item)) return json(item.status, item.body, { ...cors, ...item.headers });
-    try {
-      await storeAdmitted(env, [item]);
-    } catch {
-      // An item that is not stored gives its daily counts and its live change back.
-      await intake.counts.giveBack().catch(() => undefined);
-      await releaseSlots(env, [item]);
-      return storageUnavailable(cors);
-    }
-    await item.after();
-    return json(202, item.answer, cors);
+    return feedbackOne(request, env, app, cors);
   };
 }
 

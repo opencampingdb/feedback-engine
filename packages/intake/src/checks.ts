@@ -104,6 +104,11 @@ export interface CheckDeps {
    * at most once whatever asks for it. Without it the check is off.
    */
   repeated?: (() => Promise<RepeatedResult>) | undefined;
+  /**
+   * Counts nothing, for a test key (`"test": true` in APP_KEYS): an item that
+   * passes every check takes no live change, so the slot it answers is empty.
+   */
+  dryRun?: boolean | undefined;
 }
 
 
@@ -402,6 +407,8 @@ async function check(deps: CheckDeps, item: FeedbackSubmission, contributor: Che
     }
   }
 
+  // A test key writes nothing: the item passes as it would, without taking a live change.
+  if (deps.dryRun) return { pass: true, slot: { day, keys: [] } };
   try {
     const slot = await countLive(deps.db, keys, day);
     return slot ? { pass: true, slot } : { held: "daily_cap" };

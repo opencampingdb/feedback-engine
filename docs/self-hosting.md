@@ -37,7 +37,7 @@ Note each `id` and the `database_id` they print. Never commit them to this repos
   ```
 
   Uncomment the `[[vectorize]]` block in your deploy copy to bind it. It needs `RECENT_LIST` and the `[ai]` binding too, and is off without any of the three.
-- `PER_IP` (a rate limiting binding, optional) limits the public reads per client network (the IPv4 /24 or IPv6 /48 the daily budgets count, so one network cannot spread its reads over many addresses): `GET /v1/places/recent`, `GET /v1/feedback/progress` and `GET /v1/photos/progress`. These need no app key, and the recent list is read from the same database the daily counters and the queue use. Past the limit a read answers `429` with `retry-after: 60`, before the edge cache or the database is read. Uncomment the `[[ratelimits]]` block in your deploy copy to turn it on. Without it, the reads are not limited per network, so put a Cloudflare rate limiting rule in front of them instead.
+- `PER_IP` (a rate limiting binding, optional) limits the public reads per client network (the IPv4 /24 or IPv6 /48 the daily budgets count, so one network cannot spread its reads over many addresses): `GET /v1/places/recent`, `GET /v1/feedback/progress` and `GET /v1/photos/progress`. These need no app key, and the recent list is read from the same database the daily counters and the queue use. Past the limit a read answers `429` with `retry-after: 60`, before the edge cache or the database is read. Uncomment the `[[ratelimits]]` block in your deploy copy to turn it on. Without it, the reads are not limited per network, so put a Cloudflare rate limiting rule in front of them instead. A test key ([Test keys](#test-keys)) needs it: it is limited per network the same way, in an allowance of its own, and answers `503` without the binding.
 
 Without `RECENT_LIST`, the recent-list routes and `POST /v1/feedback/batch` answer `404`, idempotency keys are ignored, every item is a commit of its own and the counters fall back to KV. KV takes one write a second to a key, and every submission writes the app's counter, so a KV-only intake takes about one submission a second across every user of every app. On the free plan KV also allows 1,000 writes a day, and each accepted submission makes three or more (device, network and app, plus contributor and attested key), so about 200 to 330 submissions a day. Keep KV-only intakes for tests.
 
@@ -133,6 +133,7 @@ Keys must be at least 16 characters: make them with `openssl rand -hex 16`. App 
 | `human_check` | The key's Turnstile widget: `secret` (its secret key), `hostnames` (the sites the widget is served on, such as `["places.example.org"]`), optionally `action` (the form's action, checked when given) and `free_text_facts` (`true` lets fact reports set opening hours, the operator and charges, whose values hold free words). Make one widget for each website. |
 | `report_kinds` | Report kinds the key may send, such as `["fact", "closed"]`. Every other submission answers `403 type_not_allowed_for_app_key`. On a key with `requires_human_check` it can only narrow that key's set. |
 | `photo_pass_unattested` | Photo services only: lets a development key get photo passes without attestation ([photos.md](photos.md)). |
+| `test` | `true` makes a test key, which you may publish ([Test keys](#test-keys)). Needs `"kinds": ["feedback"]`, and never goes with `requires_attestation`, `ios`, `android`, `requires_human_check`, `human_check`, `owner_check` or `photo_pass_unattested`. Its `app` must differ from every entry's that is not a test key, or the entry is ignored, since contributor records are kept per app name. |
 
 ```json
 {"<app key>": {"app": "example-app", "daily_limit": 5000, "requires_attestation": true,
@@ -143,6 +144,20 @@ Keys must be at least 16 characters: make them with `openssl rand -hex 16`. App 
 ```
 
 A website key ships in a public page. Add its origin to `ALLOWED_ORIGINS`.
+
+#### Test keys
+
+A test key lets a developer try sending feedback before you issue them a key of their own. Open Camping DB's intake publishes `ocdb-test-0000000000000000` in [integration.md](integration.md#test-mode). Add it to `APP_KEYS` like any other entry:
+
+```json
+{"ocdb-test-0000000000000000": {"app": "test", "daily_limit": 1, "kinds": ["feedback"], "test": true}}
+```
+
+With a test key, `POST /v1/feedback` and `POST /v1/feedback/batch` read, check and decide each item as for any other key, against the same place index, recent list and block list, and answer with the same status and body, plus `"test": true` on the answer and on each item of a batch. Nothing is kept: no inbox write or queue entry, no recent list, recent change or evidence row, no progress row, no idempotency answer, no daily or live count, no contributor record, no silent drop count and no photo withheld. The checks that call an outside service or write are left out, and the answer is the one an item gets without them: links are not looked up with URLhaus, free text and reviews are not read by Llama Guard, the repeated text check and an attested contact's website check do not run, and a link or free text that would need them is held as `check_unavailable`, as on an intake without them. An item the rules hold keeps the rules' reason.
+
+The attestation and human check headers are ignored, never verified, so a test item is weighed as an unattested one. Photos, photo reports, votes, removals and hero choices, owner submissions sent alone (in a batch they answer `type_not_allowed_in_batch`, as for any key) and owner checks, photo passes and erasures, and App Attest challenges and registrations answer `403 test_key_not_allowed`.
+
+A test key counts against no daily limit: `daily_limit` is required but unused. It is limited per client network with the `PER_IP` binding instead, in its own allowance, where each item of a batch takes one token, and past it answers `429` with `retry-after: 60`. Without the binding it answers `503 unavailable`, so an intake never serves an unlimited test key. Never give a test key to an app in a store build.
 
 ## 7. Deploy and send a test
 
