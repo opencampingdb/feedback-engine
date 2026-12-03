@@ -662,7 +662,12 @@ export function parseAppKeys(raw: string): Map<string, AppEntry> {
     }
   }
   // Contributor records are scoped by app name, so a test key sharing a real app's name would read that app's contributors.
-  const realApps = new Set([...out.values()].filter((entry) => !entry.test).map((entry) => entry.app));
+  // Every name another entry gives counts, even one that did not parse, so a typo never leaves a real app's name open.
+  const realApps = new Set(
+    Object.values(parsed)
+      .filter((value) => typeof value === "object" && value !== null && (value as { test?: unknown }).test !== true)
+      .map((value) => (value as { app?: unknown }).app),
+  );
   for (const [key, entry] of out) if (entry.test && realApps.has(entry.app)) out.delete(key);
   return out;
 }

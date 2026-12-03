@@ -466,6 +466,28 @@ describe("test mode", () => {
       expect(await big.json()).toEqual({ error: "rate_limited", test: true });
     });
 
+    it.each([1, 50])("takes exactly %i tokens for a batch of %i items", async (count) => {
+      limiter = perIp(count);
+      e = env();
+      const item = report({ kind: "clear", fact: "pets" });
+      const before = sideEffects();
+      const res = await handle(post("/v1/feedback/batch", { items: Array.from({ length: count }, () => item) }, TEST_KEY), e);
+      expect(res.status).toBe(200);
+      const answer = (await res.json()) as { items: { test?: boolean }[] };
+      expect(answer.items).toHaveLength(count);
+      expect(answer.items.every((i) => i.test === true)).toBe(true);
+      expect(limiter.keys).toHaveLength(count);
+      expectNoWrites(before);
+    });
+
+    it("leaves a real key's batch untouched by PER_IP", async () => {
+      limiter = perIp(0);
+      const item = report({ kind: "clear", fact: "pets" });
+      const res = await handle(post("/v1/feedback/batch", { items: [item, item, item] }, REAL_KEY), env());
+      expect(res.status).toBe(200);
+      expect(limiter.keys).toEqual([]);
+    });
+
     it("answers 503 without the PER_IP binding, so a test key is never unlimited", async () => {
       const { PER_IP: _limiter, ...without } = env();
       const before = sideEffects();
@@ -503,6 +525,16 @@ describe("test mode", () => {
       );
       expect(keys.get(TEST_KEY)).toBeUndefined();
       expect(keys.get("real-key-0123456789abcdef")?.app).toBe("real-app");
+    });
+
+    it("ignores a test entry sharing the name of a real entry that did not parse", () => {
+      const keys = parseAppKeys(
+        JSON.stringify({
+          [TEST_KEY]: { app: "real-app", daily_limit: 1, kinds: ["feedback"], test: true },
+          "real-key-0123456789abcdef": { app: "real-app", daily_limit: "lots" },
+        }),
+      );
+      expect(keys.size).toBe(0);
     });
 
     it.each([
