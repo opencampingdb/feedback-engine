@@ -64,24 +64,16 @@ Open an issue with the **App key** form in [opencampingdb/feedback-engine](https
 
 ## 2. Install
 
-The SDK isn't published to npm. Build it from this repository and install the package file it makes:
-
-```sh
-git clone https://github.com/opencampingdb/feedback-engine.git
-cd feedback-engine
-npm ci
-npm run build -w packages/sdk
-npm pack -w packages/sdk   # writes opencampingdb-feedback-<version>.tgz
-```
-
-Then, in your app:
+Install the SDK:
 
 ```sh
 npx expo install @react-native-async-storage/async-storage expo-application
-npm install /path/to/opencampingdb-feedback-<version>.tgz
+npm install @opencampingdb/feedback
 ```
 
-Keep the `.tgz` in your repository (or a folder it can reach) so every build installs the same version. To update, pull, build and pack again. The version is in `packages/sdk/package.json`, and [What changed by version](#what-changed-by-version) lists the changes an app needs to know about.
+Each version is published to npm from a `sdk-v<version>` tag in this repository, with provenance: npm shows the commit and the workflow that built it, and `npm audit signatures` checks it. The GitHub release for each tag lists what changed, and [What changed by version](#what-changed-by-version) lists the changes an app needs to know about.
+
+To build it from source instead, clone this repository, run `npm ci`, `npm run build -w packages/sdk` and `npm pack -w packages/sdk`, and install the `opencampingdb-feedback-<version>.tgz` it writes.
 
 The client makes the device id and idempotency keys with `crypto.randomUUID` or `crypto.getRandomValues`, which Expo SDK 52 and later provide. Without either it falls back to `Math.random`, so on older setups add `react-native-get-random-values` and import it first, or pass your own `randomUUID` option.
 

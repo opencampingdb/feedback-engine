@@ -2,6 +2,16 @@
   "name": "@opencampingdb/feedback",
   "version": "0.44.0",
   "description": "Client for sending reports, reviews, checks and photos to Open Camping DB.",
+  "keywords": [
+    "camping",
+    "campsites",
+    "feedback",
+    "react-native",
+    "expo",
+    "openstreetmap"
+  ],
+  "homepage": "https://github.com/opencampingdb/feedback-engine/tree/main/packages/sdk#readme",
+  "bugs": "https://github.com/opencampingdb/feedback-engine/issues",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -22,8 +32,12 @@
     "url": "git+https://github.com/opencampingdb/feedback-engine.git",
     "directory": "packages/sdk"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json",
+    "prepublishOnly": "npm run build"
   },
   "devDependencies": {
     "opening_hours": "3.15.0"
