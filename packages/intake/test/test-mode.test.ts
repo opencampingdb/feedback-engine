@@ -527,6 +527,12 @@ describe("test mode", () => {
       expect(keys.get("real-key-0123456789abcdef")?.app).toBe("real-app");
     });
 
+    it("skips an entry that is not an object and keeps the rest", () => {
+      const keys = parseAppKeys(JSON.stringify({ broken: null, [TEST_KEY]: { app: "example-test", daily_limit: 1, kinds: ["feedback"], test: true } }));
+      expect(keys.get(TEST_KEY)?.test).toBe(true);
+      expect(keys.size).toBe(1);
+    });
+
     it("ignores a test entry sharing the name of a real entry that did not parse", () => {
       const keys = parseAppKeys(
         JSON.stringify({

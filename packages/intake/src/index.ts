@@ -570,6 +570,8 @@ export function parseAppKeys(raw: string): Map<string, AppEntry> {
   const out = new Map<string, AppEntry>();
   if (typeof parsed !== "object" || parsed === null) return out;
   for (const [key, value] of Object.entries(parsed)) {
+    // A value that is not an object is no entry: skip it rather than fail every key.
+    if (typeof value !== "object" || value === null) continue;
     const entry = value as Partial<AppEntry>;
     const kindsValid =
       entry.kinds === undefined ||

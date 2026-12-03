@@ -133,7 +133,7 @@ Keys must be at least 16 characters: make them with `openssl rand -hex 16`. App 
 | `human_check` | The key's Turnstile widget: `secret` (its secret key), `hostnames` (the sites the widget is served on, such as `["places.example.org"]`), optionally `action` (the form's action, checked when given) and `free_text_facts` (`true` lets fact reports set opening hours, the operator and charges, whose values hold free words). Make one widget for each website. |
 | `report_kinds` | Report kinds the key may send, such as `["fact", "closed"]`. Every other submission answers `403 type_not_allowed_for_app_key`. On a key with `requires_human_check` it can only narrow that key's set. |
 | `photo_pass_unattested` | Photo services only: lets a development key get photo passes without attestation ([photos.md](photos.md)). |
-| `test` | `true` makes a test key, which you may publish ([Test keys](#test-keys)). Needs `"kinds": ["feedback"]`, and never goes with `requires_attestation`, `ios`, `android`, `requires_human_check`, `human_check`, `owner_check` or `photo_pass_unattested`. Its `app` must differ from every other entry's, or the entry is ignored, since contributor records are kept per app name. |
+| `test` | `true` makes a test key, which you may publish ([Test keys](#test-keys)). Needs `"kinds": ["feedback"]`, and never goes with `requires_attestation`, `ios`, `android`, `requires_human_check`, `human_check`, `owner_check` or `photo_pass_unattested`. Its `app` must differ from every entry's that is not a test key, or the entry is ignored, since contributor records are kept per app name. |
 
 ```json
 {"<app key>": {"app": "example-app", "daily_limit": 5000, "requires_attestation": true,
