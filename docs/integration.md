@@ -487,7 +487,7 @@ It needs no app key. `bbox` is optional: west, south, east and north in degrees.
  "changes": [{"place": "ocdb_01JB...", "fact": "toilets", "value": true, "accepted": "2026-11-03T09:00:00Z", "in_data_at": null},
   {"place": "ocdb_01JB...", "fact": "website", "value": null, "accepted": "2026-11-03T09:05:00Z", "in_data_at": "2026-11-03T10:00:00Z"}],
  "unconfirmed_values": [{"place": "ocdb_01JB...", "fact": "drinking_water", "value": true, "received": "2026-11-03T08:40:00Z", "sources": 1}],
- "release": {"data_version": "20261107T110000Z-abc1234", "published": "2026-11-07T11:04:00Z", "layout_version": 4}}
+ "release": {"data_version": "20261107T110000Z-abc1234", "published": "2026-11-07T11:04:00Z", "layout_version": 3}}
 ```
 
 The SDK types the answer as `RecentList`, with `RecentPlace`, `RecentChange`, `UnconfirmedValue` and `RecentRelease`.
@@ -866,7 +866,7 @@ export const Attribution = () => <Text style={{ fontSize: 11, opacity: 0.7 }}>{A
 
 ## 10. Keeping the data current
 
-Each Open Camping DB release comes as an SQLite database, `ocdb.sqlite.gz`, with changesets that update the databases of the last 50 releases to it. The tables, columns and indexes, and how the changesets are made, are in the data repository's [The SQLite database and changesets](https://github.com/opencampingdb/data/blob/main/docs/connecting/sqlite-and-changesets.md). `format_version` in the manifest names the version of the records, and `layout_version`, in the manifest and in the database's `release` table, names the version of the tables. No changeset crosses a change of layout. Releases are at format 13 and layout 4. Layout 4 added a full-text search table and a spatial index, and changed no other table ([opencampingdb/data#291](https://github.com/opencampingdb/data/issues/291)): see [Layout 4: full-text search](#layout-4-full-text-search) for what it asks of an app.
+Each Open Camping DB release comes as an SQLite database, `ocdb.sqlite.gz`, with changesets that update the databases of the last 50 releases to it. The tables, columns and indexes, and how the changesets are made, are in the data repository's [The SQLite database and changesets](https://github.com/opencampingdb/data/blob/main/docs/connecting/sqlite-and-changesets.md). `format_version` in the manifest names the version of the records, and `layout_version`, in the manifest and in the database's `release` table, names the version of the tables. No changeset crosses a change of layout. Releases are at format 13 and layout 3, which added the `localities` table. The database has no full-text index: [Searching places](#searching-places) shows how an app builds its own.
 
 ### The release updater
 
@@ -885,7 +885,7 @@ interface ReleaseDatabaseAdapter {
 
 const updater = createReleaseUpdater({
   adapter,
-  readableLayouts: [3, 4], // the layout versions this build reads
+  readableLayouts: [3], // the layout versions this build reads
   readableFormats: [13], // the format versions this build reads
   gunzip, // where there is no DecompressionStream, as in React Native
   // fetch: defaults to globalThis.fetch, which must follow redirects
@@ -1071,7 +1071,7 @@ const adapter: ReleaseDatabaseAdapter = {
     // One exclusive transaction for the whole chain: a throw anywhere rolls every changeset back.
     // withExclusiveTransactionAsync opens a connection of its own for it, with only the release
     // database open, and closes it when the transaction ends. Never apply on `db`, the
-    // connection the app searches with: FTS5 would not see writes made on it (layout 4).
+    // connection the app reads with.
     await db.withExclusiveTransactionAsync(async (txn) => {
       const session = await txn.createSessionAsync();
       try {
@@ -1140,7 +1140,7 @@ const adapter: ReleaseDatabaseAdapter = {
 
 export const releaseUpdater = createReleaseUpdater({
   adapter,
-  readableLayouts: [3, 4], // 4 once the app's queries read it: below
+  readableLayouts: [3],
   readableFormats: [13],
   fetch: fetch as unknown as ReleaseFetchLike,
   gunzip: (bytes) => gunzipSync(bytes),
@@ -1171,23 +1171,16 @@ export async function updateRelease(knownDataVersion: string | undefined) {
 Things to know about it:
 
 - **Conflicts are replaced, not refused.** expo-sqlite 58's `applyChangesetAsync` settles every conflict with `SQLITE_CHANGESET_REPLACE` and takes no conflict handler. So a changeset that `sqlite3changeset_apply` would refuse, as the data repository's own check does, goes through and overwrites the row it meets. That is safe for two reasons only. The app never writes to the release tables (above), so a changeset applied to its own `from` release meets no conflict. And after the chain the updater reads `data_version` back: when it is not the manifest's, it replaces the whole database. That check sees a chain that ended on the wrong release. It can't see a row the app changed elsewhere in the release tables, which is why they must stay read only.
-- `withExclusiveTransactionAsync` runs on a new connection, so the attached `own` database and the temp views are not on it, and the chain touches the release tables alone. In expo-sqlite 58 it opens that connection with `useNewConnection: true` and closes it in a `finally` when the transaction ends, which is the connection of its own that layout 4 needs ([below](#layout-4-full-text-search)). Other writes to the release database would fail with `database is locked` meanwhile, and the app makes none.
+- `withExclusiveTransactionAsync` runs on a new connection, so the attached `own` database and the temp views are not on it, and the chain touches the release tables alone. In expo-sqlite 58 it opens that connection with `useNewConnection: true` and closes it in a `finally` when the transaction ends. Other writes to the release database would fail with `database is locked` meanwhile, and the app makes none.
 - The app's other code should read through `releaseDatabase()` each time rather than keep the connection, because a replace closes the old one. Run `updateRelease` when no screen is in the middle of reading the release, or reopen what a screen shows after it answers `updated` or `replaced`.
 - `expo-sqlite/kv-store` fits the updater's `storage` option, so a release that did not match, or a chain that failed to apply, is remembered across restarts under `ocdb.release.failed`.
 - When a new build reads a new layout or format, add it to `readableLayouts` or `readableFormats` once the app's queries read it. Until then the updater answers `layout_unsupported` or `format_unsupported` and keeps the database it has.
 
 An app that ships a database in its build can copy it in on first launch with `importDatabaseFromAssetAsync`, then set `CURRENT` to its name. Until then `currentDataVersion` answers null, and the first update downloads the whole database.
 
-### Layout 4: full-text search
+### Searching places
 
-Layout 4 adds `places_search`, an FTS5 full-text table over each place's name, label, town and description, and `places_cells`, a spatial index on ordinary columns for the places in a map area. The data repository's [The SQLite database](https://github.com/opencampingdb/data/blob/main/docs/connecting/sqlite-and-changesets.md#the-sqlite-database) gives their columns and queries. There are no triggers and no R-tree. FTS5 keeps its index in five ordinary tables (`places_search_data`, `_idx`, `_content`, `_docsize` and `_config`), built when the release is made, and changesets carry them row by row like any other table. So an apply needs nothing new from SQLite, and FTS5 is needed only to query `places_search`. Two things change for the adapter:
-
-- **Apply on a connection of its own, and close it after.** FTS5 keeps what it has read of its index in each connection, and a connection does not see its own writes to those five tables. A connection that searched `places_search` and then applied a changeset can go on giving the old answers. Readers on other connections see the new index, so keep the connection the app searches with for reading, and apply on one opened for the apply. The Expo adapter above already does: `withExclusiveTransactionAsync` opens a connection and closes it when the transaction ends.
-- **Keep defensive mode off when applying.** SQLite's defensive mode (`SQLITE_DBCONFIG_DEFENSIVE`) makes FTS5's tables read only, so the apply fails with `table places_search_data may not be modified` (or `SQL logic error`) and leaves the database as it was. The updater would then download the whole database each time a new release comes. Defensive mode is off unless something turns it on: expo-sqlite 58 neither builds SQLite with `SQLITE_DEFAULT_DEFENSIVE` nor sets the flag, but Node's `node:sqlite` turns it on by default from Node 24.14 and 25.5 (pass `defensive: false`, or call `enableDefensive(false)` on the applying connection).
-
-expo-sqlite 58 has FTS5 on iOS and Android: its `enableFTS` config plugin option is on by default and builds SQLite with `SQLITE_ENABLE_FTS5`. Its web build has no full-text search. A build without FTS5 still applies layout 4 changesets and reads every other table, and a query of `places_search` fails with `no such module: fts5`.
-
-Add 4 to `readableLayouts` once the app's queries read a layout 4 database, which they do unchanged, since layout 4 changes no existing table. The first update on layout 4 downloads the whole database once, as every layout change does, and changesets resume from there.
+The release database has no full-text index. To search places by name, label, town or description, build an FTS5 index in a table of the app's own, such as one in the attached `own` database above, never in the release tables, so changesets still apply. The data repository's [Search on the device](https://github.com/opencampingdb/data/blob/main/docs/connecting/sqlite-and-changesets.md#search-on-the-device) gives the table, the rebuild and the query. Rebuild it after `update()` answers `updated` or `replaced`, before the next search. expo-sqlite 58 has FTS5 on iOS and Android unless the app sets its config plugin's `enableFTS` option to `false`, and its web build has no full-text search. For a map area, query `places` by `lat` and `lon` as [Places in a map area](https://github.com/opencampingdb/data/blob/main/docs/connecting/sqlite-and-changesets.md#places-in-a-map-area) shows.
 
 ### Memory on a phone
 
@@ -1227,9 +1220,8 @@ const feedback = createFeedbackClient({
 
 What an app moving to 0.44.0 needs to know. A minor version (0.37.0) adds a call, option, field or type, and before 1.0.0 may also break something, as noted here. A patch version (0.28.1) is a fix.
 
-- **0.44.0.** An apply that fails, and layout 4:
+- **0.44.0.** An apply that fails:
   - When the adapter's `applyChangesets` throws, the updater no longer stops with `failed` and `apply`: it downloads the whole database in its place, and the new result field `applyError` holds the error the apply threw. A manifest whose chain failed is remembered, as a mismatch is, so later runs take its whole database without applying the chain again, and when that whole database was downloaded in full and then failed for good (a wrong checksum or gzip, or the same `read` or `replace` failure twice), they answer `failed` with the cause `WholeDatabaseHeld` without downloading it again until the manifest changes ([The release updater](#the-release-updater)). An app that reported `reason: "apply"` should report `applyError` instead.
-  - Layout 4 adds an FTS5 full-text table, whose own tables changesets carry. Apply on a connection of its own, closed after, with defensive mode off, and add 4 to `readableLayouts` once the app's queries read it ([Layout 4: full-text search](#layout-4-full-text-search)). The Expo adapter needs no change.
 - **0.43.0.** Changesets too large to apply:
   - The updater reads `unpacked_bytes`, the size once gunzipped, from the manifest's database and changesets (data format 13.5), and downloads the whole database when a chain's add up to at least the database's.
   - The new option `maxChangesetUnpackedBytes` caps one changeset's unpacked size: a path with a larger one downloads the whole database. It checks the manifest's size before downloading, then each changeset's gzip trailer and its size once gunzipped. Pass it on Android, where expo-sqlite copies a whole changeset onto the Java heap ([Memory on a phone](#memory-on-a-phone)).
@@ -1282,4 +1274,4 @@ What an app moving to 0.44.0 needs to know. A minor version (0.37.0) adds a call
 - **0.28.0.** `{ wait: false }` on `report`, `reportFacts`, `check` and `review`, `reportFacts` sent as one batch with one attestation, and `timeoutMs`.
 - **0.27.0.** `fee()` and fee reports are removed: send the published price as `charge`, `charge_powered` and `charge_conditional`.
 - **0.26.0.** `seasonal_closure` is retired in favour of open months in `opening_hours` (`withOpenMonths`), `first_hand` is taken on more report kinds, and `openMonths` reads whole-month dates and closed months.
-- **Data releases.** Releases are at format 13 and layout 2, without the `fees` table. An updater built with `readableLayouts: [1]` or `readableFormats: [12]` answers `layout_unsupported` or `format_unsupported` until the app reads the new release.
+- **Data releases.** Releases are at format 13 and layout 3, which added the `localities` table. An updater built with `readableLayouts: [1]`, `readableLayouts: [2]` or `readableFormats: [12]` answers `layout_unsupported` or `format_unsupported` until the app reads the new release.

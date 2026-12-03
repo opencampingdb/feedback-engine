@@ -29,9 +29,9 @@ export interface ReleaseDatabaseAdapter {
    * downloads the whole database instead, so retry a passing problem, such
    * as a busy database, inside this call. Apply on a connection of its own,
    * opened for the apply and closed after it, with SQLite's defensive mode
-   * off: from layout 4 a changeset writes the full-text index's own tables,
-   * which defensive mode makes read only, and a connection that searched
-   * the index before applying on itself can go on giving the old answers.
+   * off: a changeset that writes an FTS5 index's own tables fails in
+   * defensive mode, and a connection that searched such an index before
+   * applying on itself can go on giving the old answers.
    */
   applyChangesets(chain: Uint8Array[]): Promise<void>;
   /**
