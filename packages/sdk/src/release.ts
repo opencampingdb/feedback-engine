@@ -467,10 +467,17 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
   // <database sha256>`, a manifest whose changesets the adapter failed to apply, so later runs
   // take its whole database without applying them again. Or, as `whole <reason> <data_version>
   // <database sha256>`, a manifest whose whole database, taken after its changesets failed to
-  // apply, was downloaded and then failed with <reason>, so it is not downloaded again.
+  // apply, was downloaded and then failed with <reason>, so it is not downloaded again. Or, as
+  // `once <reason> <data_version> <database sha256>`, one whose whole database failed with a
+  // <reason> that is held only when it happens a second time; its changesets are not applied again.
   const FAILED_KEY = "ocdb.release.failed";
-  // Failures of a whole database that was downloaded in full. A network failure is not held.
-  const HELD_REASONS = ["checksum", "gunzip", "read", "replace"] as const;
+  // Failures of a whole database that was downloaded in full, held at once: the bytes the
+  // manifest names are wrong. A download that stopped short (SizeMismatch) is not held.
+  const HELD_AT_ONCE = ["checksum", "gunzip"] as const;
+  // Failures of the app's database that can pass, as "database is locked" does: held when the
+  // same reason fails twice for the same manifest. A network failure is never held.
+  const HELD_ON_REPEAT = ["read", "replace"] as const;
+  const HELD_REASONS: readonly string[] = [...HELD_AT_ONCE, ...HELD_ON_REPEAT];
   let failedRelease: string | null | undefined;
   const failedKeyOf = (manifest: Manifest) => `${manifest.data_version} ${manifest.database.sha256.toLowerCase()}`;
   async function readFailed(): Promise<string | null> {
@@ -565,14 +572,14 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
       // And when that whole database was downloaded and then failed, it is not downloaded again.
       const held = remembered?.startsWith("whole ") && remembered.endsWith(` ${failedKey}`) ? remembered.split(" ")[1] : undefined;
       if (held !== undefined) {
-        const reason: ReleaseUpdateReason = (HELD_REASONS as readonly string[]).includes(held) ? (held as ReleaseUpdateReason) : "replace";
+        const reason: ReleaseUpdateReason = HELD_REASONS.includes(held) ? (held as ReleaseUpdateReason) : "replace";
         const cause = {
           name: "WholeDatabaseHeld",
           message: shorten(`an earlier update could not apply this manifest's changesets, then downloaded its whole database and failed with ${reason}, so it is not downloaded again until the manifest changes`),
         };
         return { status: "failed", dataVersion, reason, cause };
       }
-      const applyFailedBefore = remembered === applyFailedKey;
+      const applyFailedBefore = remembered === applyFailedKey || (remembered?.startsWith("once ") === true && remembered.endsWith(` ${failedKey}`));
       const path = dataVersion !== null && layout === manifest.layout_version && !applyFailedBefore ? changesetPath(manifest.changesets, dataVersion, manifest.data_version) : null;
       if (path && takesChain(path, manifest.database)) {
         // Download and check every file before touching the database, so a
@@ -638,7 +645,14 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
       // The whole database taken after an apply failed was downloaded in full and then failed:
       // remember it, so a phone whose disk is full does not download it on every run. A newer
       // manifest, which a release brings several times a day, tries again.
-      if (wholeAfterApply !== undefined && (HELD_REASONS as readonly string[]).includes(reason)) await writeFailed(`whole ${reason} ${wholeAfterApply}`);
+      if (wholeAfterApply !== undefined) {
+        if ((HELD_AT_ONCE as readonly string[]).includes(reason) && cause.name !== "SizeMismatch") {
+          await writeFailed(`whole ${reason} ${wholeAfterApply}`);
+        } else if ((HELD_ON_REPEAT as readonly string[]).includes(reason)) {
+          const once = `once ${reason} ${wholeAfterApply}`;
+          await writeFailed((await readFailed()) === once ? `whole ${reason} ${wholeAfterApply}` : once);
+        }
+      }
       return { status: "failed", dataVersion: now, reason, cause, ...(applyError ? { applyError } : {}) };
     }
   }
