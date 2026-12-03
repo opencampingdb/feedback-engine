@@ -19,6 +19,8 @@ describe("endpoint", () => {
     "https://intake.example.org:65535",
     "https://intake.123.example.org",
     "https://123abc.io",
+    "https://0xford.io",
+    "https://a.0xbeef.io",
   ])("takes %s", (endpoint) => {
     expect(make(endpoint)).not.toThrow();
   });
@@ -49,6 +51,12 @@ describe("endpoint", () => {
     "https://1.2.3.4:443/x",
     "https://0x7f.1",
     "https://2130706433",
+    "https://0x7f000001",
+    "https://0XA9FEA9FE",
+    "https://1.0x7f",
+    "https://10.0.0.0xa",
+    "https://0x",
+    "https://127.0.0.1",
   ])("refuses %s", (endpoint) => {
     expect(make(endpoint)).toThrow(/endpoint must be an https URL/);
   });
