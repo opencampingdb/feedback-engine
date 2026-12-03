@@ -345,7 +345,7 @@ describe("createReleaseUpdater: failures leave the release", () => {
     const { adapter, state } = fakeDatabase({ dataVersion: v(0), layout: 1 });
     const closing = {
       ...adapter,
-      applyChangesets: async (chain: readonly Uint8Array[]) => {
+      applyChangesets: async (chain: Uint8Array[]) => {
         await adapter.applyChangesets(chain);
         throw new Error("close failed");
       },
