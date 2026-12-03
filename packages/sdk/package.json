@@ -1,6 +1,6 @@
 {
   "name": "@opencampingdb/feedback",
-  "version": "0.44.0",
+  "version": "0.44.1",
   "description": "Client for sending reports, reviews, checks and photos to Open Camping DB.",
   "keywords": [
     "camping",
