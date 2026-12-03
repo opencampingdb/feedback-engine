@@ -83,7 +83,7 @@ Make the client once, in a module of its own as the quick start does, and use th
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `endpoint` | required | The intake URL: `https://ocdb-feedback-intake.scrytch.workers.dev` for Open Camping DB. It must be https (plain http only on localhost, 127.0.0.1 or [::1], for an intake run locally), or the client throws. |
+| `endpoint` | required | The intake URL: `https://ocdb-feedback-intake.scrytch.workers.dev` for Open Camping DB. It must be https to a host name (an international name in its `xn--` form), with no user name, password, query or fragment. Plain http is taken only on localhost, 127.0.0.1 or [::1], for an intake run locally. Anything else throws. |
 | `appKey` | required | Your app key. |
 | `appVersion` | required | The app's version, sent with every item. |
 | `storage` | required | Where the queue and device id are kept: `getItem`, `setItem` and `removeItem`, sync or async. AsyncStorage fits. |
@@ -1212,7 +1212,7 @@ const feedback = createFeedbackClient({
 
 What an app moving to 0.45.0 needs to know. A minor version (0.37.0) adds a call, option, field or type, and before 1.0.0 may also break something, as noted here. A patch version (0.28.1) is a fix.
 
-- **0.45.0.** `createFeedbackClient` and `createPhotoClient` throw when `endpoint` is not an https URL, or carries a user name, password, query or fragment. Plain http is still taken on localhost, 127.0.0.1 and [::1], for an intake run locally. An app already sending to an https intake needs no change.
+- **0.45.0.** `createFeedbackClient` and `createPhotoClient` throw when `endpoint` is not https to a host name, or carries a user name, password, query or fragment. An international host name must be given in its `xn--` form, an IP address host is refused (other than the local ones below), and a port must be from 1 to 65535. Plain http is still taken on localhost, 127.0.0.1 and [::1], for an intake run locally. `createReleaseUpdater` throws when `manifestUrl` is not https. An app already sending to an https intake with an ASCII host name needs no change.
 - **0.44.1.** An apply that throws after its commit went through (an adapter whose transaction close fails, as expo-sqlite's exclusive transaction can) now answers `updated` when the database is on the manifest's release, instead of downloading the whole database.
 - **0.44.0.** An apply that fails:
   - When the adapter's `applyChangesets` throws, the updater no longer stops with `failed` and `apply`: it downloads the whole database in its place, and the new result field `applyError` holds the error the apply threw. A manifest whose chain failed is remembered, as a mismatch is, so later runs take its whole database without applying the chain again, and when that whole database was downloaded in full and then failed for good (a wrong checksum or gzip, a download longer than the manifest says, or a `read` or `replace` failure on two runs in a row), they answer `failed` with the cause `WholeDatabaseHeld` without downloading it again until the manifest changes ([The release updater](#the-release-updater)). An app that reported `reason: "apply"` should report `applyError` instead.

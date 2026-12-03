@@ -2270,14 +2270,20 @@ function createClient(
 }
 
 /**
- * Whether `endpoint` is an intake address the client may send to: https, with
- * no user name, password, query or fragment. Plain http is allowed only on
- * this machine (localhost, 127.0.0.1 or [::1]), for an intake run locally.
+ * Whether `endpoint` is an intake address the client may send to: https to an
+ * ASCII host name (an international name in its xn-- form), with no user name,
+ * password, query or fragment, and a port from 1 to 65535 if any. Plain http is
+ * allowed only on this machine (localhost, 127.0.0.1 or [::1]), for an intake
+ * run locally. A regex, so it reads the same on every JavaScript engine.
  */
 function isIntakeEndpoint(endpoint: unknown): boolean {
   if (typeof endpoint !== "string" || endpoint.length > 2048) return false;
-  if (/^https:\/\/[a-z0-9.-]+(:\d{1,5})?(\/[^\s?#@\\]*)?$/i.test(endpoint)) return true;
-  return /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?(\/[^\s?#@\\]*)?$/i.test(endpoint);
+  const match =
+    /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?::(\d{1,5}))?(?:\/[^\s?#@\\\u0000-\u001f\u007f]*)?$/i.exec(endpoint) ??
+    /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?(?:\/[^\s?#@\\\u0000-\u001f\u007f]*)?$/i.exec(endpoint);
+  if (!match) return false;
+  const port = match[1] === undefined ? undefined : Number(match[1]);
+  return port === undefined || (port >= 1 && port <= 65535);
 }
 
 /** A client for Open Camping DB's feedback intake: reports, reviews, checks and owner requests. */

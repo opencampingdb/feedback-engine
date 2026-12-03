@@ -15,6 +15,8 @@ describe("endpoint", () => {
     "http://localhost:8787",
     "http://127.0.0.1:8787/",
     "http://[::1]:8787",
+    "https://xn--bcher-kva.de",
+    "https://intake.example.org:65535",
   ])("takes %s", (endpoint) => {
     expect(make(endpoint)).not.toThrow();
   });
@@ -29,8 +31,27 @@ describe("endpoint", () => {
     "https://intake.example.org/#x",
     "https://intake example.org",
     "",
+    "http://localhost@evil.com",
+    "http://localhost.evil.com",
+    "https://evil.com\\@good.org",
+    "https://intake.example.org\n",
+    "https://intake.example.org/\nfoo",
+    "https://bücher.de",
+    "https://[2001:db8::1]",
+    "https://-",
+    "https://..",
+    "https://intake.example.org:0",
+    "https://intake.example.org:99999",
+    "https://intake.example.org/\u0000",
   ])("refuses %s", (endpoint) => {
     expect(make(endpoint)).toThrow(/endpoint must be an https URL/);
+  });
+
+  it("refuses an http manifest for the release updater", async () => {
+    const { createReleaseUpdater } = await import("../src/index.js");
+    expect(() =>
+      createReleaseUpdater({ manifestUrl: "http://example.org/manifest.json", readableLayouts: [3], readableFormats: [13] } as unknown as Parameters<typeof createReleaseUpdater>[0]),
+    ).toThrow(/manifestUrl must be an https URL/);
   });
 
   it("refuses an http photo service too", () => {
