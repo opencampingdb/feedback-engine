@@ -21,7 +21,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createFeedbackClient, CONSENT_TEXT, ATTRIBUTION } from "@opencampingdb/feedback";
 
 const feedback = createFeedbackClient({
-  endpoint: "https://feedback.example.org",
+  endpoint: "https://ocdb-feedback-intake.scrytch.workers.dev",
   appKey: "your-app-key",
   appVersion: "1.4.0",
   storage: AsyncStorage,

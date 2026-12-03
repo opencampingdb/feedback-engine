@@ -381,6 +381,7 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
     throw new TypeError("createReleaseUpdater: maxChangesetUnpackedBytes must be a whole number of bytes above 0");
   }
   const manifestUrl = options.manifestUrl ?? DEFAULT_MANIFEST_URL;
+  if (!httpsUrl(manifestUrl)) throw new TypeError("createReleaseUpdater: manifestUrl must be an https URL");
   const doFetch: ReleaseFetchLike = options.fetch ?? ((url, init) => (globalThis.fetch as unknown as ReleaseFetchLike)(url, init));
   let gunzipFn: Gunzip;
   if (options.gunzip) gunzipFn = options.gunzip;

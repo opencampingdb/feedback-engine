@@ -1212,6 +1212,9 @@ function createClient(
   if (!Number.isInteger(maxBatchSize) || maxBatchSize < 1 || maxBatchSize > MAX_BATCH_SIZE) {
     throw new Error(`maxBatchSize must be a whole number from 1 to ${MAX_BATCH_SIZE}`);
   }
+  if (!isIntakeEndpoint(options.endpoint)) {
+    throw new Error("endpoint must be an https URL with no user name, password, query or fragment (http only on localhost, 127.0.0.1 or [::1])");
+  }
   const url = `${options.endpoint.replace(/\/+$/, "")}/v1/feedback`;
   const batchUrl = `${url}/batch`;
   // An intake without the batch route (404 or 405) is sent one item at a time from then on.
@@ -2264,6 +2267,29 @@ function createClient(
     progress,
     photoProgress,
   };
+}
+
+/**
+ * Whether `endpoint` is an intake address the client may send to: https to an
+ * ASCII host name (an international name in its xn-- form), with no user name,
+ * password, query or fragment, and a port from 1 to 65535 if any. A host whose
+ * last label is a number (decimal, or hex such as 0x7f) is an IP address to
+ * `fetch`, as the URL standard reads it, and is refused. Plain http is allowed
+ * only on this machine (localhost, 127.0.0.1 or [::1]), for an intake run
+ * locally. Plain string checks, not URL, so it reads the same on every engine.
+ */
+function isIntakeEndpoint(endpoint: unknown): boolean {
+  if (typeof endpoint !== "string" || endpoint.length > 2048) return false;
+  const https =
+    /^https:\/\/((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?::(\d{1,5}))?(?:\/[^\s?#@\\\u0000-\u001f\u007f]*)?$/i.exec(endpoint);
+  const local = https ? null : /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?(?:\/[^\s?#@\\\u0000-\u001f\u007f]*)?$/i.exec(endpoint);
+  if (https) {
+    const last = https[1]!.slice(https[1]!.lastIndexOf(".") + 1);
+    if (/^(?:\d+|0x[0-9a-f]*)$/i.test(last)) return false;
+  }
+  const port = (https ? https[2] : local?.[1]) ?? undefined;
+  if (!https && !local) return false;
+  return port === undefined || (Number(port) >= 1 && Number(port) <= 65535);
 }
 
 /** A client for Open Camping DB's feedback intake: reports, reviews, checks and owner requests. */
