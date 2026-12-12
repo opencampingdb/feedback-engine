@@ -16,6 +16,6 @@
     "notes": "node dist/cli.js"
   },
   "dependencies": {
-    "@opencampingdb/feedback": "0.45.0"
+    "@opencampingdb/feedback": "0.46.0"
   }
 }
