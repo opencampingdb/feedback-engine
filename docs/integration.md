@@ -1218,8 +1218,9 @@ const feedback = createFeedbackClient({
 
 ## What changed by version
 
-What an app moving to 0.45.0 needs to know. A minor version (0.37.0) adds a call, option, field or type, and before 1.0.0 may also break something, as noted here. A patch version (0.28.1) is a fix.
+What an app moving to 0.46.0 needs to know. A minor version (0.37.0) adds a call, option, field or type, and before 1.0.0 may also break something, as noted here. A patch version (0.28.1) is a fix.
 
+- **0.46.0.** `FACT_SOURCES`, `isFactSource` and `FactSource` take `gnaf`, the source of an address the release completes from G-NAF and Geoscape's suburb boundaries (data format 13.6). Such an address may hold only `suburb`, `state` and `postcode`, and has no `fact_dates` entry. Nothing an app sends changes: an address in feedback still needs a street or a place.
 - **0.45.0.** `createFeedbackClient` and `createPhotoClient` throw when `endpoint` is not https to a host name, or carries a user name, password, query or fragment. An international host name must be given in its `xn--` form, an IP address host is refused (other than the local ones below), and a port must be from 1 to 65535. Plain http is still taken on localhost, 127.0.0.1 and [::1], for an intake run locally. `createReleaseUpdater` throws when `manifestUrl` is not https. An app already sending to an https intake with an ASCII host name needs no change.
 - **0.44.1.** An apply that throws after its commit went through (an adapter whose transaction close fails, as expo-sqlite's exclusive transaction can) now answers `updated` when the database is on the manifest's release, instead of downloading the whole database.
 - **0.44.0.** An apply that fails:
