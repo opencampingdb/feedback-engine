@@ -154,7 +154,9 @@ export type AddressState = "NSW" | "VIC" | "QLD" | "SA" | "WA" | "TAS" | "NT" | 
 /**
  * A place's street address, as `schema/place.schema.json` in the data
  * repository has it (OSM addr:*). It has a `street` or, for a rural address,
- * a named `place` instead. Each text field is 1 to 100 characters.
+ * a named `place` instead. A released address (data format 13.6) may hold
+ * only `suburb`, `state` and `postcode`, for a place with no street address
+ * of its own. Each text field is 1 to 100 characters.
  */
 export interface PlaceAddress {
   unit?: string;
