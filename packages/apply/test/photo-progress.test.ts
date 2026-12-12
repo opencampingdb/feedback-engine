@@ -61,7 +61,8 @@ const line = (n: number, extra: Record<string, unknown> = {}) =>
 const pr = (state: ReviewPr["state"], ids: string[]): ReviewPr =>
   ({ number: 1, state, body: `Feedback (${ids.join(", ")})`, comments: [], author: { login: `${BOT}[bot]` }, isCrossRepository: false }) as unknown as ReviewPr;
 
-describe("sendPhotoProgress", () => {
+// Each test makes real git commits, which take several seconds on a busy CI runner.
+describe("sendPhotoProgress", { timeout: 30_000 }, () => {
   let root: string;
   let inbox: string;
   let mainDir: string;
