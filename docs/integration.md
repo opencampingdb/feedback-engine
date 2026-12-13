@@ -342,7 +342,7 @@ await feedback.report({ place, report: { kind: "clear", fact: "facebook" }, cons
 
 ### First-hand reports
 
-A report of what a person at the place sees may carry `first_hand`, to say the traveller was at the place in the last month (`FIRST_HAND`). It is allowed on the kinds in `FIRST_HAND_KINDS`: `fact`, `doubt`, `name`, `closed`, `reopened`, `kind` and `wrong_location`. `reportFacts` takes it once for the whole edit. The two values are:
+A report of what a person at the place sees may carry `first_hand`, to say the traveller was at the place in the last month (`FIRST_HAND`). It is allowed on the kinds in `FIRST_HAND_KINDS`: `fact`, `doubt`, `name`, `closed`, `reopened`, `kind`, `wrong_location` and `remove`. `reportFacts` takes it once for the whole edit. The two values are:
 
 - `seen_nearby` when your app saw the device within its set distance of the place in the last 30 days, for example from a check or a saved visit.
 - `says_so` when location is off and the traveller answered yes to "Are you at this place now, or were you here in the last month?". Ask that question in these words, and only when your app has no location to go on.
@@ -368,6 +368,20 @@ What counts as appearing is kept strict:
 
 ```ts
 await feedback.report({ place, report: { kind: "fact", fact: "toilets", value: true, source: "https://www.parks.vic.gov.au/places/example-camp" }, consent: true });
+```
+
+### Evidence links on closures and removals
+
+A `closed` or `remove` report may carry `source` too: a link to a page that shows the place closed or gone, such as the new operator's page when a site changes use. Here any public https host is allowed, up to 500 characters, since the proof is rarely on the place's own website. `evidenceLinkProblem(source)` says whether a link passes, so check it before sending. The intake refuses one that is not https on a public host with `400 invalid`.
+
+The intake looks the link and its host up in URLhaus. One URLhaus lists, or one it cannot check, holds the report for a person (`link_check` or `check_unavailable` in its `intake` field), and a held closure counts for nothing until a person lets it through. The note on the PR names only the link's host, as plain text, and says when the link check has not cleared it. The whole link stays in the inbox item for whoever decides the report. A removal of a new place whose link the intake held counts for nothing until a person has read it. It never counts as a source on its own: a closure still needs two devices or other evidence of closure, and a removal of a place that is not new still goes to a person.
+
+```ts
+await feedback.report({
+  place,
+  report: { kind: "remove", reason: "not_there", note: "Now a retirement community", source: "https://operator.example.com/site", first_hand: "says_so" },
+  consent: true,
+});
 ```
 
 ### Names, descriptions, kinds and Commons photos
@@ -1220,6 +1234,10 @@ const feedback = createFeedbackClient({
 
 What an app moving to 0.46.0 needs to know. A minor version (0.37.0) adds a call, option, field or type, and before 1.0.0 may also break something, as noted here. A patch version (0.28.1) is a fix.
 
+- **0.47.0.** Evidence on closures and removals ([Evidence links on closures and removals](#evidence-links-on-closures-and-removals)):
+  - A `closed` or `remove` report may carry `source`, a link on any public https host (`evidenceLinkProblem(source)`, exported with `SOURCE_KINDS`). The intake looks it up in URLhaus and holds the report for a person when it is listed or cannot be checked. It is shown to whoever decides the report and never counts as a source on its own.
+  - `first_hand` is taken on `remove` too (`FIRST_HAND_KINDS`).
+  - Deploy the intake and move the inbox's apply pin to the same commit before an app sends either: an older intake refuses both with `400`.
 - **0.46.0.** `FACT_SOURCES`, `isFactSource` and `FactSource` take `gnaf`, the source of an address the release completes from G-NAF and Geoscape's suburb boundaries (data format 13.6). Such an address may hold only `suburb`, `state` and `postcode`, and has no `fact_dates` entry. Nothing an app sends changes: an address in feedback still needs a street or a place.
 - **0.45.0.** `createFeedbackClient` and `createPhotoClient` throw when `endpoint` is not https to a host name, or carries a user name, password, query or fragment. An international host name must be given in its `xn--` form, an IP address host is refused (other than the local ones below), and a port must be from 1 to 65535. Plain http is still taken on localhost, 127.0.0.1 and [::1], for an intake run locally. `createReleaseUpdater` throws when `manifestUrl` is not https. An app already sending to an https intake with an ASCII host name needs no change.
 - **0.44.1.** An apply that throws after its commit went through (an adapter whose transaction close fails, as expo-sqlite's exclusive transaction can) now answers `updated` when the database is on the manifest's release, instead of downloading the whole database.

@@ -564,6 +564,28 @@ const textRulesFail = (kind: "name" | "description", value: string) => firstProb
 
 const quote = (text: string | undefined) => (text ? `: "${text}"` : "");
 
+/**
+ * The evidence link on a closure or removal (`report.source`), for whoever
+ * decides it. One the intake's link check held is shown as code, so it is not
+ * a live link, and marked. A fact report's source is read by the run instead.
+ */
+const evidenceLink = (item: StoredFeedback): string => {
+  if (item.type !== "report" || item.report.kind === "fact" || typeof item.report.source !== "string") return "";
+  // Only the host goes into PR text: a parsed host is letters, digits, dots and hyphens, so it carries
+  // no markdown, and without its scheme or a leading www. GitHub does not make it a live link.
+  // The whole link stays in the inbox item.
+  let host: string;
+  try {
+    host = new URL(item.report.source).hostname.toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
+  } catch {
+    return ", with a link that is not a URL (read it in the inbox)";
+  }
+  if (!/^[a-z0-9.-]+$/.test(host)) return ", with a link (read it in the inbox)";
+  // Any hold: the link check failed or could not run, or the item was held before it ran.
+  const held = (item as { intake?: { state?: string } }).intake?.state === "held";
+  return held ? `, with a link to ${host} the link check has not cleared (read it in the inbox, do not open it)` : `, with a link to ${host} (read it in the inbox)`;
+};
+
 /** What a change that settles a `fact_doubted` case adds to its summary. */
 const CLOSES_CASE = " (closes the fact_doubted case)";
 
@@ -725,6 +747,9 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
    * daily cap (`gapFillPastDailyCap`), which these rules decide.
    */
   const heldNow = (item: StoredFeedback) => (released.has(item.id) || gapFillPastDailyCap(item, placeNow(item)) ? null : heldForCheck(item));
+  /** A removal with an evidence link the intake held and no one has let through: it counts for nothing, in this run or a later one. */
+  const heldRemovalWithLink = (item: StoredFeedback): item is ReportItem =>
+    item.type === "report" && item.report.kind === "remove" && item.report.source !== undefined && heldNow(item) !== null;
   /** An `intake_check` case for an item the intake held for a check the AI reviewer decides, or null for a check a person decides. */
   const intakeCheckCase = (item: StoredFeedback, place: Place, fields: Pick<HeldCase, "about"> & Partial<Pick<HeldCase, "fact" | "value" | "review" | "says">>): HeldCase | null => {
     const check = heldNow(item);
@@ -909,6 +934,13 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
       continue;
     }
     if (isNewPlaceEvidence(item) && item.place !== null && origins.has(item.place)) {
+      // A removal whose evidence link the intake held counts for nothing until a person has read it.
+      if (heldRemovalWithLink(item)) {
+        edits.push({ kind: "note", place: item.place, feedback: item.id });
+        note(item.place, `removal reported as ${item.report.reason}, held by the intake for ${heldNow(item)}${evidenceLink(item)} (decide: keep it or hide it)`, false, [item]);
+        decide(item, "needs_review", `the intake held it for ${heldNow(item)}, so a person decides whether it counts`);
+        continue;
+      }
       newPlaceEvidence.push(item);
       continue;
     }
@@ -1806,7 +1838,7 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
         const forReviewer = intakeCheckCase(item, input.places.get(placeId)!, { about: "status", says });
         if (forReviewer) held.push(forReviewer);
         edits.push({ kind: "note", place: placeId, feedback: item.id });
-        note(placeId, `${item.type === "check" ? "check" : `${item.report.kind} report`} held by the intake for ${check}, so it counts once a reviewer lets it through`, false, [item]);
+        note(placeId, `${item.type === "check" ? "check" : `${item.report.kind} report`} held by the intake for ${check}, so it counts once a reviewer lets it through${evidenceLink(item)}`, false, [item]);
         decide(item, "needs_review", `the intake held it for ${check}, so ${forReviewer ? "the AI reviewer" : "a person"} decides whether it counts`);
       }
       const evidence = [...input.history.filter((h) => h.place === placeId && heldNow(h) === null), ...mine].sort(byReceived);
@@ -1873,7 +1905,7 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
           }
           if (place.status === "open" && isReport) {
             place.status = "reported_closed";
-            note(placeId, "status open to reported_closed", true, [item]);
+            note(placeId, `status open to reported_closed${evidenceLink(item)}`, true, [item]);
           }
           const devices = supporting(at, isClosureEvidence, isReopenEvidence);
           // Each kind of evidence of closure counts as one more source.
@@ -2457,7 +2489,7 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
       const origin = origins.get(id)!;
       const isPending = pendingNew.includes(origin);
       const mine = evidence.filter((e) => e.place === id);
-      const earlier = input.history.filter((h) => h.place === id && isNewPlaceEvidence(h));
+      const earlier = input.history.filter((h) => h.place === id && isNewPlaceEvidence(h) && !heldRemovalWithLink(h));
       const existing = input.places.get(id);
       const key = origin.contributor ?? origin.device;
       const firstPlace = !input.history.some((h) => h.id !== origin.id && isNewPlaceReport(h) && (h.contributor ?? h.device) === key);
@@ -3207,7 +3239,7 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
       } else if (kind === "remove" && item.place) {
         // Only places added in the last 90 days come down on reports. On any other place a person decides.
         edits.push({ kind: "note", place: item.place, feedback: item.id });
-        note(item.place, `removal reported as ${item.report.reason}${quote(text)} (decide: keep it, close it or hide it)`, false, [item]);
+        note(item.place, `removal reported as ${item.report.reason}${quote(text)}${evidenceLink(item)} (decide: keep it, close it or hide it)`, false, [item]);
         decide(item, "needs_review", "removal reports on places that are not new are read by a person");
       } else if (kind === "other" && item.place) {
         edits.push({ kind: "note", place: item.place, feedback: item.id });

@@ -38,6 +38,16 @@ describe("traveller values in PR bodies", () => {
   const change = (summary: string) => ({ place: PLACE, summary, automatic: false, feedback: ["fb_01JC0000000000000000000001"] });
   const listed = (body: string) => body.split("\n").filter((l) => l.startsWith("- ")).join("\n");
 
+  it("shows an evidence link's host as plain text, not a live link", () => {
+    const body = reviewPrBody("2026-12-13T00:00:00Z", [
+      change("removal reported as not_there, with a link to new-operator.example.com (read it in the inbox) (decide: keep it, close it or hide it)"),
+      change("status open to reported_closed, with a link to bad.example.com the link check has not cleared (read it in the inbox, do not open it)"),
+    ], new Map());
+    expect(listed(body)).toContain("with a link to new-operator.example.com (read it in the inbox)");
+    expect(listed(body)).toContain("with a link to bad.example.com the link check has not cleared");
+    expect(listed(body)).not.toMatch(/https?:\/\/(new-operator|bad)\.example\.com/);
+  });
+
   it("withholds every quoted value that fails moderation, not only a note", () => {
     const body = reviewPrBody("2026-11-04T00:00:00Z", [
       change('name changed to "Dummyname is a wanker" (check before merging)'),

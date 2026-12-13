@@ -751,7 +751,7 @@ describe("run", () => {
     const name = JSON.parse(await readFile(join(inbox, "applied", day, `${id(44)}.json`), "utf8"));
     expect(name).toMatchObject({ report: { kind: "name", first_hand: "seen_nearby" }, outcome: { result: "needs_review" } });
     const other = JSON.parse(await readFile(join(inbox, "refused", day, `${id(45)}.json`), "utf8"));
-    expect(other.outcome.reason).toMatch(/report\.first_hand must be seen_nearby or says_so, on a fact, doubt, name, closed, reopened, kind or wrong_location report/);
+    expect(other.outcome.reason).toMatch(/report\.first_hand must be seen_nearby or says_so, on a fact, doubt, name, closed, reopened, kind, wrong_location or remove report/);
   });
 
   it("skips and logs a pending item whose id is already in applied/ or refused/, so it is never decided twice", async () => {

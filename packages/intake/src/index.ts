@@ -2083,7 +2083,8 @@ export function createHandler(deps: Deps) {
     if (submission.type === "photo") return { status: 400, body: { error: "invalid", details: ["photos are sent to /v1/photos"] } };
     // Photo items belong to a photo service, and some withhold a photo at once: a test key sends none.
     if (intake.test && (PHOTO_TYPES.has(submission.type) || isOwnerSubmission(submission))) return { status: 403, body: { error: "test_key_not_allowed" } };
-    if (submission.type === "report" && submission.report.source !== undefined) {
+    // The host rule binds a fact report's source only: on a closure or removal it is evidence for a person (`evidenceLinkProblem`).
+    if (submission.type === "report" && submission.report.kind === "fact" && submission.report.source !== undefined) {
       const refused = await sourceRefusal(env.RECENT_LIST, submission.place, submission.report.source);
       if (refused) return refused;
     }
@@ -2407,6 +2408,22 @@ export function createHandler(deps: Deps) {
       stored.intake = decision.linksPassed && answer.state === "held" ? { ...answer, links: "passed" } : answer;
       // The items after it in a batch are decided as if it were stored already.
       decision.addToDecided?.(intake.decided);
+    } else if (stored.type === "report" && stored.report.source !== undefined && stored.report.kind !== "fact" && !intake.test) {
+      // The evidence link on a closure or removal: URLhaus, within the network's daily lookups. One listed,
+      // or one URLhaus could not answer, holds the report for a person, who then sees the link unopened.
+      const linkLookup =
+        origin === undefined
+          ? undefined
+          : () =>
+              checkCounters(countStore(env), day, [{ key: `ul:${day}:${origin}`, limit: LINK_LOOKUP_ORIGIN_DAILY_LIMIT }], nowMs).then(
+                (r) => r.allowed,
+                () => false,
+              );
+      const db = env.RECENT_LIST;
+      const found = db
+        ? await createChecks({ db, fetch: deps.fetch, urlhausKey: env.URLHAUS_KEY, now: deps.now, linkLookup }).links(submission as FeedbackSubmission)
+        : "check_unavailable";
+      if (found === "link_check" || found === "check_unavailable") stored.intake = { state: "held", held_reason: found };
     } else if (stored.type === "review" && !intake.test) {
       // A test key's review is not sent to Llama Guard (paid for). Its answer is the same either way:
       // the hold is stored with the item, never answered.

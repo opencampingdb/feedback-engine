@@ -118,3 +118,72 @@ describe("source links at the intake", () => {
     expect(services.writes[0]).toMatchObject({ report: { source: "https://example.org/facilities" } });
   });
 });
+
+describe("evidence links on closures and removals", () => {
+  const OPERATOR = "https://new-operator.example.com/communities/site";
+  let listed: Set<string>;
+  let lookups: string[];
+  let store: ReturnType<typeof fakeD1>;
+  let handle: ReturnType<typeof createHandler>;
+
+  beforeEach(() => {
+    listed = new Set();
+    lookups = [];
+    const services = fakeServices();
+    handle = createHandler({
+      now: () => NOW,
+      fetch: async (url: string, init?: RequestInit) => {
+        if (url.startsWith("https://urlhaus-api.abuse.ch/")) {
+          const asked = new URLSearchParams(String(init?.body));
+          lookups.push(asked.toString());
+          if (listed.has(asked.get("host") ?? "")) {
+            return new Response(JSON.stringify({ query_status: "ok", blacklists: { surbl: "listed", spamhaus_dbl: "not listed" }, urls: [] }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ query_status: "no_results" }), { status: 200 });
+        }
+        return services.fetch(url, init);
+      },
+    });
+    store = fakeD1();
+    store.db
+      .prepare("INSERT INTO place_index (id, cell_lon, cell_lat, facts, fact_sources, fact_dates) VALUES (?, 146, -37, ?, '{}', '{}')")
+      .run(PLACE, JSON.stringify({ website: "https://www.example.org/" }));
+  });
+
+  const env = (): Env => ({ ...baseEnv(), RECENT_LIST: store, URLHAUS_KEY: "urlhaus-test-key" });
+  const queued = () =>
+    (store.db.prepare("SELECT content FROM inbox_queue ORDER BY rowid").all() as { content: string }[]).map((r) => JSON.parse(r.content) as Record<string, unknown>);
+
+  it("takes a link on any public host on a removal and a closure, and looks it up in URLhaus", async () => {
+    const remove = await handle(factReport({ kind: "remove", reason: "not_there", source: OPERATOR, first_hand: "says_so" }), env());
+    const closed = await handle(factReport({ kind: "closed", source: OPERATOR }), env());
+    expect([remove.status, closed.status]).toEqual([202, 202]);
+    const items = queued();
+    expect(items.map((i) => i.report)).toEqual([
+      { kind: "remove", reason: "not_there", source: OPERATOR, first_hand: "says_so" },
+      { kind: "closed", source: OPERATOR },
+    ]);
+    expect(items.every((i) => i.intake === undefined)).toBe(true);
+    expect(lookups.some((l) => l.includes("host=new-operator.example.com"))).toBe(true);
+  });
+
+  it("holds a closure for a person when URLhaus lists the link's host", async () => {
+    listed.add("new-operator.example.com");
+    expect((await handle(factReport({ kind: "closed", source: OPERATOR }), env())).status).toBe(202);
+    expect(queued()[0]).toMatchObject({ intake: { state: "held", held_reason: "link_check" } });
+  });
+
+  it("holds a removal for a person when URLhaus cannot be asked", async () => {
+    const { URLHAUS_KEY: _, ...noKey } = env();
+    expect((await handle(factReport({ kind: "remove", reason: "not_there", source: OPERATOR }), noKey)).status).toBe(202);
+    expect(queued()[0]).toMatchObject({ intake: { state: "held", held_reason: "check_unavailable" } });
+  });
+
+  it("refuses a link on a kind that takes none, and a link that is not https", async () => {
+    const name = await handle(factReport({ kind: "name", value: "New name", source: OPERATOR }), env());
+    expect(name.status).toBe(400);
+    const http = await handle(factReport({ kind: "closed", source: "http://new-operator.example.com/" }), env());
+    expect(http.status).toBe(400);
+  });
+});
+

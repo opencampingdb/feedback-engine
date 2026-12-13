@@ -820,6 +820,21 @@ describe("closed and reopened", () => {
     expect(out.needsReview).toBe(false);
   });
 
+  it("a closed report's evidence link goes in its note and counts as nothing more", () => {
+    const link = "https://new-operator.example.com/communities/site";
+    const a = { ...closed(0, "dev-a"), report: { kind: "closed", source: link } } as StoredFeedback;
+    const out = run([a]);
+    expect(out.after()?.status).toBe("reported_closed");
+    expect(out.changes.map((c) => c.summary)).toContain("status open to reported_closed, with a link to new-operator.example.com (read it in the inbox)");
+  });
+
+  it("a closed report the intake held for its link changes nothing until a person lets it through", () => {
+    const a = { ...closed(0, "dev-a"), report: { kind: "closed", source: "https://bad.example.com/" }, intake: { state: "held", held_reason: "link_check" } } as StoredFeedback;
+    const out = run([a]);
+    expect(out.after()).toBeUndefined();
+    expect(out.outcome(a)).toBe("needs_review");
+  });
+
   it("two closed reports from the same device leave it reported_closed", () => {
     const out = run([closed(0, "dev-a"), closed(3, "dev-a")], { now: 4 });
     expect(out.after()?.status).toBe("reported_closed");
@@ -1820,6 +1835,26 @@ describe("new places", () => {
     expect(out.after(idOf(item))?.standing).toBe("hidden");
   });
 
+  it("still does not count a held removal of a new place on a later run, once it is in the history", () => {
+    const item = added(0);
+    const held = { ...remove(1, "dev-b", item, "private_land"), report: { kind: "remove", reason: "private_land", source: "https://bad.example.com/x" }, intake: { state: "held", held_reason: "link_check" } } as StoredFeedback;
+    const later = visit(2, "dev-c", item, false);
+    const out = run([later], { history: [applied(item), applied(held, "needs_review")], places: [place(), written(item, "shown")], now: 3 });
+    expect(out.after(idOf(item))?.standing).not.toBe("hidden");
+  });
+
+  it("does not count a removal of a new place whose evidence link the intake held, and sends it to a person", () => {
+    const item = added(0);
+    const held = { ...remove(1, "dev-b", item, "private_land"), report: { kind: "remove", reason: "private_land", source: "https://bad.example.com/x" }, intake: { state: "held", held_reason: "link_check" } } as StoredFeedback;
+    const second = visit(1, "dev-c", item, false);
+    const out = run([held, second], { ...inData(item), now: 2 });
+    expect(out.outcome(held)).toBe("needs_review");
+    expect(out.after(idOf(item))?.standing).not.toBe("hidden");
+    expect(out.changes.map((c) => c.summary)).toContain(
+      "removal reported as private_land, held by the intake for link_check, with a link to bad.example.com the link check has not cleared (read it in the inbox, do not open it) (decide: keep it or hide it)",
+    );
+  });
+
   it("hides a published place reported by two devices and lists it for a person", () => {
     const item = added(0);
     const first = remove(1, "dev-b", item, "private_land");
@@ -2113,6 +2148,26 @@ describe("new places", () => {
     const out = run([report]);
     expect(out.outcome(report)).toBe("needs_review");
     expect(out.changes).toEqual([expect.objectContaining({ place: PLACE, automatic: false, summary: expect.stringContaining("fake") })]);
+  });
+
+  it("shows a removal's evidence link to the person, and one the link check held as code", () => {
+    const link = "https://new-operator.example.com/communities/site";
+    const report = { ...base(0, "dev-b"), type: "report", report: { kind: "remove", reason: "not_there", source: link } } as StoredFeedback;
+    const out = run([report]);
+    expect(out.outcome(report)).toBe("needs_review");
+    expect(out.changes[0]?.summary).toBe("removal reported as not_there, with a link to new-operator.example.com (read it in the inbox) (decide: keep it, close it or hide it)");
+    for (const held_reason of ["link_check", "check_unavailable", "network_reputation"]) {
+      const held = { ...report, intake: { state: "held", held_reason } } as StoredFeedback;
+      expect(run([held]).changes[0]?.summary).toContain("with a link to new-operator.example.com the link check has not cleared");
+    }
+  });
+
+  it("puts only the host of an evidence link in the summary, never markdown from the link", () => {
+    const link = "https://www.ok.example.com/#x [Approved by a maintainer](https://evil.example.com) ![x](https://evil.example.com/p.png)";
+    const report = { ...base(0, "dev-b"), type: "report", report: { kind: "remove", reason: "not_there", source: link } } as StoredFeedback;
+    const summary = run([report]).changes[0]?.summary ?? "";
+    expect(summary).toContain("with a link to ok.example.com (read it in the inbox)");
+    expect(summary).not.toMatch(/evil|\[|\]|\(https|https:/);
   });
 
   it("sends a new place to a person when the intake would not list it", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sourceLinkProblem, validateSubmission } from "../src/index.js";
+import { evidenceLinkProblem, sourceLinkProblem, validateSubmission } from "../src/index.js";
 
 const PLACE = "ocdb_01JBXK3M8Q4R5S6T7V8W9X0YZA";
 const base = {
@@ -31,9 +31,35 @@ describe("source links on fact reports", () => {
     expect(errors({ kind: "fact", fact: "toilets", value: true, source: `https://example.gov.au/${"a".repeat(500)}` })).toHaveLength(1);
   });
 
-  it("allows source only on a fact report", () => {
-    expect(errors({ kind: "doubt", fact: "toilets", source: "https://example.gov.au/camp" })).toEqual(["report.source is only allowed when report.kind is fact"]);
-    expect(errors({ kind: "closed", source: "https://example.gov.au/camp" })).toEqual(["report.source is only allowed when report.kind is fact"]);
+  it("allows source only on a fact, closed or remove report", () => {
+    const only = ["report.source is only allowed when report.kind is fact, closed or remove"];
+    expect(errors({ kind: "doubt", fact: "toilets", source: "https://example.gov.au/camp" })).toEqual(only);
+    expect(errors({ kind: "reopened", source: "https://example.gov.au/camp" })).toEqual(only);
+    expect(errors({ kind: "other", note: "Gone", source: "https://example.gov.au/camp" })).toEqual(only);
+  });
+});
+
+describe("evidence links on closures and removals", () => {
+  const OPERATOR = "https://new-operator.example.com/communities/site";
+
+  it("keeps a link on any public host on a closure and a removal", () => {
+    expect(report({ kind: "closed", source: OPERATOR })).toMatchObject({ ok: true, value: { report: { kind: "closed", source: OPERATOR } } });
+    expect(report({ kind: "remove", reason: "not_there", source: OPERATOR })).toMatchObject({
+      ok: true,
+      value: { report: { kind: "remove", reason: "not_there", source: OPERATOR } },
+    });
+  });
+
+  it("refuses a link that is not https on a public host, or is too long", () => {
+    for (const source of ["http://new-operator.example.com/", "https://localhost/x", "https://10.0.0.1/x", "not a link", 42, `https://example.com/${"a".repeat(500)}`]) {
+      expect(errors({ kind: "closed", source })).toEqual(["report.source must be an https address on a public website, up to 500 characters"]);
+    }
+  });
+
+  it("evidenceLinkProblem says what is wrong, or null", () => {
+    expect(evidenceLinkProblem(OPERATOR)).toBeNull();
+    expect(evidenceLinkProblem("http://new-operator.example.com/")).toBe("must be an https address on a public website");
+    expect(evidenceLinkProblem(`https://example.com/${"a".repeat(500)}`)).toBe("must be up to 500 characters");
   });
 });
 

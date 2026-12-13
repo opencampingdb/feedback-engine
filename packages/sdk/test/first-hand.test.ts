@@ -66,8 +66,13 @@ describe("first-hand reports", () => {
     expect(moved).toMatchObject({ ok: true, value: { report: { kind: "wrong_location", first_hand: "says_so" } } });
   });
 
+  it("keeps first_hand on a removal", () => {
+    const body = { kind: "remove", reason: "not_there", first_hand: "seen_nearby" };
+    expect(report(body)).toMatchObject({ ok: true, value: { report: body } });
+  });
+
   it("refuses first_hand on other report kinds", () => {
-    const errors = ["report.first_hand is only allowed when report.kind is fact, doubt, name, closed, reopened, kind or wrong_location"];
+    const errors = ["report.first_hand is only allowed when report.kind is fact, doubt, name, closed, reopened, kind, wrong_location or remove"];
     expect(report({ kind: "contact", fact: "website", reason: "spam", first_hand: "says_so" })).toEqual({ ok: false, errors });
     expect(report({ kind: "other", note: "Gate locked", first_hand: "seen_nearby" })).toEqual({ ok: false, errors });
     expect(report({ kind: "commons_mismatch", file: "Pool.jpg", first_hand: "seen_nearby" })).toEqual({ ok: false, errors });

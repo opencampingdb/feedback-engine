@@ -79,7 +79,13 @@ export const REPORT_KINDS: readonly ReportKind[] = [
 /** The values `first_hand` may take, on a report of a kind in `FIRST_HAND_KINDS`. */
 export const FIRST_HAND: readonly FirstHand[] = ["seen_nearby", "says_so"];
 /** The report kinds that may carry `first_hand`: what a person at the place sees. */
-export const FIRST_HAND_KINDS: readonly ReportKind[] = ["fact", "doubt", "name", "closed", "reopened", "kind", "wrong_location"];
+export const FIRST_HAND_KINDS: readonly ReportKind[] = ["fact", "doubt", "name", "closed", "reopened", "kind", "wrong_location", "remove"];
+/**
+ * The report kinds that may carry `source`. On `fact` it must pass
+ * `sourceLinkProblem`; on `closed` and `remove` it is evidence for the person
+ * or reviewer who decides, and must pass `evidenceLinkProblem`.
+ */
+export const SOURCE_KINDS: readonly ReportKind[] = ["fact", "closed", "remove"];
 
 /** The contact facts and the address, as a `contact` report may name them. */
 export const CONTACT_FACTS: readonly ContactFactName[] = ["website", "phone", "phone_2", "email", "facebook", "instagram", "tiktok", "x", "address"];
@@ -668,10 +674,10 @@ function checkReport(value: unknown, errors: string[]): ReportBody | undefined {
     else out.first_hand = value.first_hand as FirstHand;
   }
   if (value.source !== undefined) {
-    if (kind !== "fact") errors.push("report.source is only allowed when report.kind is fact");
-    else if (!isPublicHttpsUrl(value.source) || value.source.length > MAX_SOURCE_LENGTH) {
+    if (!(SOURCE_KINDS as readonly string[]).includes(kind)) errors.push("report.source is only allowed when report.kind is fact, closed or remove");
+    else if (evidenceLinkProblem(value.source) !== null) {
       errors.push(`report.source must be an https address on a public website, up to ${MAX_SOURCE_LENGTH} characters`);
-    } else out.source = value.source;
+    } else out.source = value.source as string;
   }
   const note = checkText(value.note, "report.note", errors, false);
   if (note !== undefined) out.note = note;
@@ -1199,6 +1205,19 @@ export function sourceLinkProblem(source: unknown, website: unknown): string | n
   if (host.endsWith(".gov.au")) return null;
   if (isPublicHttpsUrl(website) && websiteHost(website) === host) return null;
   return "must be on a .gov.au host or the place's own website";
+}
+
+/**
+ * What is wrong with the evidence link on a `closed` or `remove` report, or
+ * null when it passes: an https address on a public host, of any name, up to
+ * `MAX_SOURCE_LENGTH` characters. The intake looks it up in URLhaus and holds
+ * the report for a person when it is listed or cannot be checked. The link
+ * is shown to whoever decides the report and never counts as a source on its
+ * own. Apps can run it before sending.
+ */
+export function evidenceLinkProblem(source: unknown): string | null {
+  if (typeof source === "string" && source.length > MAX_SOURCE_LENGTH) return `must be up to ${MAX_SOURCE_LENGTH} characters`;
+  return isPublicHttpsUrl(source) ? null : "must be an https address on a public website";
 }
 
 /** Whether `host` is `domain` or one of its subdomains. */
