@@ -747,6 +747,9 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
    * daily cap (`gapFillPastDailyCap`), which these rules decide.
    */
   const heldNow = (item: StoredFeedback) => (released.has(item.id) || gapFillPastDailyCap(item, placeNow(item)) ? null : heldForCheck(item));
+  /** A removal with an evidence link the intake held and no one has let through: it counts for nothing, in this run or a later one. */
+  const heldRemovalWithLink = (item: StoredFeedback): item is ReportItem =>
+    item.type === "report" && item.report.kind === "remove" && item.report.source !== undefined && heldNow(item) !== null;
   /** An `intake_check` case for an item the intake held for a check the AI reviewer decides, or null for a check a person decides. */
   const intakeCheckCase = (item: StoredFeedback, place: Place, fields: Pick<HeldCase, "about"> & Partial<Pick<HeldCase, "fact" | "value" | "review" | "says">>): HeldCase | null => {
     const check = heldNow(item);
@@ -932,7 +935,7 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
     }
     if (isNewPlaceEvidence(item) && item.place !== null && origins.has(item.place)) {
       // A removal whose evidence link the intake held counts for nothing until a person has read it.
-      if (item.type === "report" && item.report.kind === "remove" && item.report.source !== undefined && heldNow(item) !== null) {
+      if (heldRemovalWithLink(item)) {
         edits.push({ kind: "note", place: item.place, feedback: item.id });
         note(item.place, `removal reported as ${item.report.reason}, held by the intake for ${heldNow(item)}${evidenceLink(item)} (decide: keep it or hide it)`, false, [item]);
         decide(item, "needs_review", `the intake held it for ${heldNow(item)}, so a person decides whether it counts`);
@@ -2486,7 +2489,7 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
       const origin = origins.get(id)!;
       const isPending = pendingNew.includes(origin);
       const mine = evidence.filter((e) => e.place === id);
-      const earlier = input.history.filter((h) => h.place === id && isNewPlaceEvidence(h));
+      const earlier = input.history.filter((h) => h.place === id && isNewPlaceEvidence(h) && !heldRemovalWithLink(h));
       const existing = input.places.get(id);
       const key = origin.contributor ?? origin.device;
       const firstPlace = !input.history.some((h) => h.id !== origin.id && isNewPlaceReport(h) && (h.contributor ?? h.device) === key);

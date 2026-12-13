@@ -1835,6 +1835,14 @@ describe("new places", () => {
     expect(out.after(idOf(item))?.standing).toBe("hidden");
   });
 
+  it("still does not count a held removal of a new place on a later run, once it is in the history", () => {
+    const item = added(0);
+    const held = { ...remove(1, "dev-b", item, "private_land"), report: { kind: "remove", reason: "private_land", source: "https://bad.example.com/x" }, intake: { state: "held", held_reason: "link_check" } } as StoredFeedback;
+    const later = visit(2, "dev-c", item, false);
+    const out = run([later], { history: [applied(item), applied(held, "needs_review")], places: [place(), written(item, "shown")], now: 3 });
+    expect(out.after(idOf(item))?.standing).not.toBe("hidden");
+  });
+
   it("does not count a removal of a new place whose evidence link the intake held, and sends it to a person", () => {
     const item = added(0);
     const held = { ...remove(1, "dev-b", item, "private_land"), report: { kind: "remove", reason: "private_land", source: "https://bad.example.com/x" }, intake: { state: "held", held_reason: "link_check" } } as StoredFeedback;
