@@ -571,9 +571,19 @@ const quote = (text: string | undefined) => (text ? `: "${text}"` : "");
  */
 const evidenceLink = (item: StoredFeedback): string => {
   if (item.type !== "report" || item.report.kind === "fact" || typeof item.report.source !== "string") return "";
-  const intake = (item as { intake?: { state?: string; held_reason?: string } }).intake;
-  const held = intake?.state === "held" && (intake.held_reason === "link_check" || intake.held_reason === "check_unavailable");
-  return held ? `, link not cleared by the link check (do not open): \`${item.report.source}\`` : `, link: ${item.report.source}`;
+  // Only the host goes into PR text: a parsed host is letters, digits, dots and hyphens, so it carries
+  // no markdown, and without its scheme or a leading www. GitHub does not make it a live link.
+  // The whole link stays in the inbox item.
+  let host: string;
+  try {
+    host = new URL(item.report.source).hostname.toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
+  } catch {
+    return ", with a link that is not a URL (read it in the inbox)";
+  }
+  if (!/^[a-z0-9.-]+$/.test(host)) return ", with a link (read it in the inbox)";
+  // Any hold: the link check failed or could not run, or the item was held before it ran.
+  const held = (item as { intake?: { state?: string } }).intake?.state === "held";
+  return held ? `, with a link to ${host} the link check has not cleared (read it in the inbox, do not open it)` : `, with a link to ${host} (read it in the inbox)`;
 };
 
 /** What a change that settles a `fact_doubted` case adds to its summary. */
@@ -921,6 +931,13 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
       continue;
     }
     if (isNewPlaceEvidence(item) && item.place !== null && origins.has(item.place)) {
+      // A removal whose evidence link the intake held counts for nothing until a person has read it.
+      if (item.type === "report" && item.report.kind === "remove" && item.report.source !== undefined && heldNow(item) !== null) {
+        edits.push({ kind: "note", place: item.place, feedback: item.id });
+        note(item.place, `removal reported as ${item.report.reason}, held by the intake for ${heldNow(item)}${evidenceLink(item)} (decide: keep it or hide it)`, false, [item]);
+        decide(item, "needs_review", `the intake held it for ${heldNow(item)}, so a person decides whether it counts`);
+        continue;
+      }
       newPlaceEvidence.push(item);
       continue;
     }
