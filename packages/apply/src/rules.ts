@@ -564,6 +564,18 @@ const textRulesFail = (kind: "name" | "description", value: string) => firstProb
 
 const quote = (text: string | undefined) => (text ? `: "${text}"` : "");
 
+/**
+ * The evidence link on a closure or removal (`report.source`), for whoever
+ * decides it. One the intake's link check held is shown as code, so it is not
+ * a live link, and marked. A fact report's source is read by the run instead.
+ */
+const evidenceLink = (item: StoredFeedback): string => {
+  if (item.type !== "report" || item.report.kind === "fact" || typeof item.report.source !== "string") return "";
+  const intake = (item as { intake?: { state?: string; held_reason?: string } }).intake;
+  const held = intake?.state === "held" && (intake.held_reason === "link_check" || intake.held_reason === "check_unavailable");
+  return held ? `, link not cleared by the link check (do not open): \`${item.report.source}\`` : `, link: ${item.report.source}`;
+};
+
 /** What a change that settles a `fact_doubted` case adds to its summary. */
 const CLOSES_CASE = " (closes the fact_doubted case)";
 
@@ -1806,7 +1818,7 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
         const forReviewer = intakeCheckCase(item, input.places.get(placeId)!, { about: "status", says });
         if (forReviewer) held.push(forReviewer);
         edits.push({ kind: "note", place: placeId, feedback: item.id });
-        note(placeId, `${item.type === "check" ? "check" : `${item.report.kind} report`} held by the intake for ${check}, so it counts once a reviewer lets it through`, false, [item]);
+        note(placeId, `${item.type === "check" ? "check" : `${item.report.kind} report`} held by the intake for ${check}, so it counts once a reviewer lets it through${evidenceLink(item)}`, false, [item]);
         decide(item, "needs_review", `the intake held it for ${check}, so ${forReviewer ? "the AI reviewer" : "a person"} decides whether it counts`);
       }
       const evidence = [...input.history.filter((h) => h.place === placeId && heldNow(h) === null), ...mine].sort(byReceived);
@@ -1873,7 +1885,7 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
           }
           if (place.status === "open" && isReport) {
             place.status = "reported_closed";
-            note(placeId, "status open to reported_closed", true, [item]);
+            note(placeId, `status open to reported_closed${evidenceLink(item)}`, true, [item]);
           }
           const devices = supporting(at, isClosureEvidence, isReopenEvidence);
           // Each kind of evidence of closure counts as one more source.
@@ -3207,7 +3219,7 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
       } else if (kind === "remove" && item.place) {
         // Only places added in the last 90 days come down on reports. On any other place a person decides.
         edits.push({ kind: "note", place: item.place, feedback: item.id });
-        note(item.place, `removal reported as ${item.report.reason}${quote(text)} (decide: keep it, close it or hide it)`, false, [item]);
+        note(item.place, `removal reported as ${item.report.reason}${quote(text)}${evidenceLink(item)} (decide: keep it, close it or hide it)`, false, [item]);
         decide(item, "needs_review", "removal reports on places that are not new are read by a person");
       } else if (kind === "other" && item.place) {
         edits.push({ kind: "note", place: item.place, feedback: item.id });

@@ -363,8 +363,18 @@ async function urlhausHold(deps: CheckDeps, links: [ContactFactName, string][]):
   return null;
 }
 
+/**
+ * The evidence link on a closure or removal (`report.source`), looked up as a
+ * website is: the link and its host. A fact report's source is left out: the
+ * intake allows it only on a `.gov.au` host or the place's own website.
+ */
+export function evidenceLinksOf(item: FeedbackSubmission): [ContactFactName, string][] {
+  if (item.type !== "report" || item.report.kind === "fact" || typeof item.report.source !== "string") return [];
+  return [["website", item.report.source]];
+}
+
 async function links(deps: CheckDeps, item: FeedbackSubmission): Promise<LinkResult> {
-  const found = linksIn(contactsOf(item));
+  const found = [...linksIn(contactsOf(item)), ...evidenceLinksOf(item)];
   if (found.length === 0) return "none";
   if (found.some(([fact, value]) => contactProblem(fact, value) !== null)) return "link_check";
   if (deps.urlhausKey && deps.linkLookup && !(await deps.linkLookup())) return "check_unavailable";

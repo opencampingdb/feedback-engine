@@ -375,8 +375,8 @@ export interface ReportBody {
   /** Required on `commons_mismatch`, and allowed only there: the Commons file name, as `file` in `commons.ndjson.gz`, 1 to 255 characters on one line. */
   file?: string;
   /**
-   * On `fact`, `doubt`, `name`, `closed`, `reopened`, `kind` and
-   * `wrong_location` only (`FIRST_HAND_KINDS`), what a person at the place
+   * On `fact`, `doubt`, `name`, `closed`, `reopened`, `kind`,
+   * `wrong_location` and `remove` only (`FIRST_HAND_KINDS`), what a person at the place
    * sees: the report is a first-hand report, and how the app knows
    * (`FirstHand`). Leave it out otherwise. The location itself is never sent.
    */
@@ -387,6 +387,13 @@ export interface ReportBody {
    * or on the host of the place's own website on record (`sourceLinkProblem`);
    * the intake refuses any other host (`400 source_not_allowed`). The apply run
    * fetches the page, and a value the page shows counts as a second source.
+   *
+   * On `closed` and `remove`: a page that shows the place closed or is gone,
+   * for example the new operator's page for the site. Any public https host,
+   * up to 500 characters (`evidenceLinkProblem`). The intake looks it up in
+   * URLhaus and holds the report for a person when it is listed or cannot be
+   * checked. Whoever decides the report sees the link. It never counts as a
+   * source on its own.
    */
   source?: string;
 }

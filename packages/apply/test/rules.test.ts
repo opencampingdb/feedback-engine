@@ -820,6 +820,21 @@ describe("closed and reopened", () => {
     expect(out.needsReview).toBe(false);
   });
 
+  it("a closed report's evidence link goes in its note and counts as nothing more", () => {
+    const link = "https://new-operator.example.com/communities/site";
+    const a = { ...closed(0, "dev-a"), report: { kind: "closed", source: link } } as StoredFeedback;
+    const out = run([a]);
+    expect(out.after()?.status).toBe("reported_closed");
+    expect(out.changes.map((c) => c.summary)).toContain(`status open to reported_closed, link: ${link}`);
+  });
+
+  it("a closed report the intake held for its link changes nothing until a person lets it through", () => {
+    const a = { ...closed(0, "dev-a"), report: { kind: "closed", source: "https://bad.example.com/" }, intake: { state: "held", held_reason: "link_check" } } as StoredFeedback;
+    const out = run([a]);
+    expect(out.after()).toBeUndefined();
+    expect(out.outcome(a)).toBe("needs_review");
+  });
+
   it("two closed reports from the same device leave it reported_closed", () => {
     const out = run([closed(0, "dev-a"), closed(3, "dev-a")], { now: 4 });
     expect(out.after()?.status).toBe("reported_closed");
@@ -2113,6 +2128,16 @@ describe("new places", () => {
     const out = run([report]);
     expect(out.outcome(report)).toBe("needs_review");
     expect(out.changes).toEqual([expect.objectContaining({ place: PLACE, automatic: false, summary: expect.stringContaining("fake") })]);
+  });
+
+  it("shows a removal's evidence link to the person, and one the link check held as code", () => {
+    const link = "https://new-operator.example.com/communities/site";
+    const report = { ...base(0, "dev-b"), type: "report", report: { kind: "remove", reason: "not_there", source: link } } as StoredFeedback;
+    const out = run([report]);
+    expect(out.outcome(report)).toBe("needs_review");
+    expect(out.changes[0]?.summary).toBe(`removal reported as not_there, link: ${link} (decide: keep it, close it or hide it)`);
+    const held = { ...report, intake: { state: "held", held_reason: "link_check" } } as StoredFeedback;
+    expect(run([held]).changes[0]?.summary).toContain(`link not cleared by the link check (do not open): \`${link}\``);
   });
 
   it("sends a new place to a person when the intake would not list it", () => {
