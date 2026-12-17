@@ -111,12 +111,17 @@ describe("place records the data validator refuses", () => {
   });
 
   it("refuses an owner-listed farm stay that is not private, booked ahead and bookable", () => {
-    const p = place({ kind: "farm_stay", osm: null, facts: { entry: "public", booking_required: false }, fact_sources: { entry: "owner", booking_required: "owner" }, fact_dates: { entry: NOW.replace("10-30", "10-01"), booking_required: "2026-10-01T00:00:00Z" }, owner_verified: true });
+    const p = place({ kind: "farm_stay", osm: null, facts: { entry: "public", booking_required: false }, fact_sources: { entry: "owner", booking_required: "owner", name: "owner" }, fact_dates: { entry: NOW.replace("10-30", "10-01"), booking_required: "2026-10-01T00:00:00Z", name: "2026-10-01T00:00:00Z" }, owner_verified: true });
     expect(placeProblems(p, { now: NOW })).toEqual([
       "a farm_stay must have the fact entry private",
       "a farm_stay must have the fact booking_required true",
       "a farm_stay needs a booking_url or a phone fact",
     ]);
+  });
+
+  it("leaves a claimed farm stay from Overture with what its source says", () => {
+    const p = place({ kind: "farm_stay", osm: null, facts: { website: "https://farm.example" }, fact_sources: { website: "overture", name: "overture", location: "overture" }, fact_dates: { website: "2026-10-01T00:00:00Z", name: "2026-10-01T00:00:00Z", location: "2026-10-01T00:00:00Z" }, owner_verified: true });
+    expect(placeProblems(p, { now: NOW })).toEqual([]);
   });
 
   it("refuses a description the review text rules refuse", () => {

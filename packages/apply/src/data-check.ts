@@ -213,7 +213,11 @@ export function placeProblems(place: Place, options: PlaceCheckOptions): string[
   // owner_errors
   const owned = Object.keys(sources).filter((k) => sources[k] === "owner");
   if (owned.length > 0 && place.owner_verified !== true) out.push(`${list(owned)} have the source owner, so owner_verified must be true`);
-  if (place.kind === "farm_stay" && place.osm === null) {
+  // A farm stay its owner listed (osm null, its kind or name from the owner) is private land booked
+  // before arriving. One from OSM, Overture or a contributor keeps what its source says, also once
+  // its owner claims it. Matches pipeline/validate.py in the data repository.
+  const ownerListed = sources.kind === "owner" || sources.name === "owner";
+  if (place.kind === "farm_stay" && place.osm === null && ownerListed) {
     if (facts.entry !== "private") out.push("a farm_stay must have the fact entry private");
     if (facts.booking_required !== true) out.push("a farm_stay must have the fact booking_required true");
     if (!("booking_url" in facts) && !("phone" in facts)) out.push("a farm_stay needs a booking_url or a phone fact");
