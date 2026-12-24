@@ -26,7 +26,7 @@ The intake checks:
 
 It then makes a **code** (`OCDB-` and two groups of 4 characters, such as `OCDB-7KQ2-M4XP`) and a **token** (43 characters), and writes the claim to `pending/<day>/<claim id>.json` in the inbox with the code and the SHA-256 of the token. The token itself is in the answer only. Nothing has checked yet that the place exists or that the page belongs to it.
 
-The owner sees the code, the token and a reference (`fb_...`, the claim id). They must save the token now. It cannot be shown again.
+The owner sees the token, the code and a reference (`fb_...`, the claim id). They must save the token and the code now. Neither can be shown again. The page also writes a message with the code, never the token, for whoever looks after the owner's website.
 
 ## 2. The owner puts the code on their page
 
@@ -40,7 +40,7 @@ The code goes on the page whose address they gave. The proof check fetches that 
 
   The check tells the reviewer when it found the code there
 - otherwise the code can be anywhere in the page's HTML. It does not have to be visible: a comment or a hidden element counts. The reviewer is told it was in the page's text and checks that a visitor could not have written it. Upper and lower case are the same
-- it must be in the first 1 MB of the response, and in the HTML as served. Text a script adds after the page loads is not seen
+- it must be in the first 1 MB of the response, and in the HTML as served. Text a script adds after the page loads is not seen. That includes Facebook posts, so on a Facebook page the code goes in the page's intro
 - the page must answer a plain request with `200`, without a login, within 10 seconds. A site that shows automated visitors a challenge page first cannot be checked until it lets the check through. The check sends the User-Agent `OpenCampingDB/1.0 (+https://opencampingdb.github.io/owners/; owner claim check)`
 - up to three redirects are followed, each to an `https` address on a public host. A redirect that ends on another site is still read, and the reviewer is told
 
