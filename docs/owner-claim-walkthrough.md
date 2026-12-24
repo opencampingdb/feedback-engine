@@ -26,7 +26,7 @@ The intake checks:
 
 It then makes a **code** (`OCDB-` and two groups of 4 characters, such as `OCDB-7KQ2-M4XP`) and a **token** (43 characters), and writes the claim to `pending/<day>/<claim id>.json` in the inbox with the code and the SHA-256 of the token. The token itself is in the answer only. Nothing has checked yet that the place exists or that the page belongs to it.
 
-The owner sees the token, the code and a reference (`fb_...`, the claim id). They must save the token and the code now. Neither can be shown again. The page also writes a message with the code, never the token, for whoever looks after the owner's website.
+The owner sees the token, the code and a reference (`fb_...`, the claim id). They must save the token and the code now. Neither can be shown again. The page also writes two messages with the code, never the token: one to email to support@opencampingdb.au, and one for whoever looks after the owner's website.
 
 ## 2. The owner puts the code on their page
 
@@ -45,6 +45,10 @@ The code goes on the page whose address they gave. The proof check fetches that 
 - up to three redirects are followed, each to an `https` address on a public host. A redirect that ends on another site is still read, and the reviewer is told
 
 The address is fixed when the claim is sent. To use another page, the owner sends a new claim.
+
+### Or the owner emails the code
+
+Instead, the owner can email the code to support@opencampingdb.au from the address shown on their website. Nothing reads that mailbox automatically. The apply runs still look for the code on the page, so the claim reaches a person after 7 days, marked as not found, and the reviewer checks the email then, and always writes to the place before approving ([owner-claims-approving.md](owner-claims-approving.md#proof-by-email)).
 
 ## 3. An apply run checks the page
 
@@ -114,6 +118,7 @@ The item moves to `applied/<day>/` or `refused/<day>/` in the inbox with the out
 |---|---|---|
 | The claim, with the owner's name and email | Inbox: `pending/`, then `owner-claims/`, then `applied/` or `refused/` | No |
 | The code | The inbox, the owner's page and the review PR | Yes |
+| An owner's proof email | The support mailbox | No |
 | The token | With the owner only | No |
 | The token's SHA-256 | Inbox: the claim file and `owners/<place id>.json` | No |
 | The proof address | The inbox and the review PR | Yes |
