@@ -70,6 +70,19 @@ describe("a call made while a flush waits for the intake", () => {
     expect(stored()).toEqual([]);
   });
 
+  it("saves a sent new place's id with it, so it is known after the app is closed mid-flush", async () => {
+    let n = 0;
+    const hang = new Promise<never>(() => undefined);
+    const { c, options, stored } = setup(async () => (++n === 1 ? accepted(1) : hang), { maxBatchSize: 1 });
+    await c.report({ place: null, location: { lat: -30, lon: 150 }, report: { kind: "new_place", name: "River Bend", place_kind: "campground" }, consent: true, ref: "np" }, { wait: false });
+    void c.report({ ...closed("a"), place: { newPlace: "np" } });
+    await settle();
+    await c.report(closed("b"), { wait: false });
+    expect(n).toBe(2);
+    expect(stored()).toEqual(["a", "b"]);
+    expect(await createFeedbackClient(options).newPlace("np")).toEqual({ status: "sent", place: "ocdb_01JBXK3M8Q4R5S6T7V8W9X0Y01" });
+  });
+
   it("does not drop the item being sent to make room", async () => {
     const intake = slowIntake();
     const { c, answers } = setup(intake.fetch, { maxQueueLength: 1 });
@@ -100,6 +113,22 @@ describe("a call made while a flush waits for the intake", () => {
 });
 
 describe("a failed save", () => {
+  it("of the flush does not send or tell an item again in this session, whatever fails after it", async () => {
+    let n = 0;
+    const { c, answers, options } = setup(async () => accepted(++n));
+    const remove = options.storage.removeItem;
+    options.storage.removeItem = async (k) => {
+      if (k === QUEUE) throw new Error("disk full");
+      return remove(k);
+    };
+    expect((await c.report(closed("a"))).status).toBe("sent");
+    await expect(c.report({ ...closed("b"), place: "nowhere" })).rejects.toThrow("not valid");
+    options.storage.removeItem = remove;
+    await c.flush();
+    expect(answers.map((a) => a.ref)).toEqual(["a"]);
+    expect(n).toBe(1);
+  });
+
   it("of the flush after a report was saved answers queued, as the report is", async () => {
     const at: { fails?: { value: boolean } } = {};
     const { c, fails, stored } = setup(async () => {
@@ -120,6 +149,39 @@ describe("a failed save", () => {
     await c.flush();
     expect(answers).toEqual([]);
     expect(stored()).toEqual(["a"]);
+  });
+});
+
+describe("a waiting photo", () => {
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+  const photo = (key: string, newPlace: string) => ({ place: { newPlace }, key, contributor: CONTRIBUTOR, consent: true as const, full: jpeg, thumb: jpeg });
+
+  it("stays when storage is full, and one settled before the fault is told once", async () => {
+    const settled: PhotoSettled[] = [];
+    let isSent = false;
+    let isFull = true;
+    const { options } = setup(async () => accepted(1));
+    const set = options.storage.setItem;
+    options.storage.setItem = async (k, v) => {
+      if (isSent && isFull && k.endsWith(".device")) throw new Error("disk full");
+      return set(k, v);
+    };
+    const photos = createPhotoClient({
+      ...options,
+      fetchPhoto: async () => reply(202, { id: "pho_01JBXK3M8Q4R5S6T7V8W9X0YZA" }),
+      resolveNewPlace: async (ref) => (!isSent ? { status: "waiting" } : ref === "gone" ? { status: "dropped" } : { status: "sent", place: PLACE }),
+      loadPhoto: async () => ({ full: jpeg, thumb: jpeg }),
+      onPhotoSettled: (one) => void settled.push(one),
+    });
+    await photos.photo(photo("a", "gone"));
+    await photos.photo(photo("b", "np"));
+    isSent = true;
+    await expect(photos.flush()).rejects.toThrow("disk full");
+    expect(settled.map((one) => one.key)).toEqual(["a"]);
+    expect((await photos.queuedRefs()).waitingPhotoKeys).toEqual(["b"]);
+    isFull = false;
+    await photos.flush();
+    expect(settled.map((one) => [one.key, one.outcome.status])).toEqual([["a", "dropped"], ["b", "sent"]]);
   });
 });
 

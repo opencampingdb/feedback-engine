@@ -1260,14 +1260,12 @@ function createClient(
   let cachedQueue: QueueItem[] | undefined;
 
   // Every read-modify-write of the queue runs through this chain, one at a time.
-  // A task that fails may have changed the in-memory queue without saving it,
-  // so the queue is read from storage again on the next operation.
+  // The in-memory queue changes only once a save has gone through, or in a step
+  // that can't fail, so a task that fails leaves it right.
   let chain: Promise<unknown> = Promise.resolve();
   function serial<T>(task: () => Promise<T>): Promise<T> {
     const run = chain.then(task, task);
-    chain = run.catch(() => {
-      cachedQueue = undefined;
-    });
+    chain = run.catch(() => undefined);
     return run;
   }
 
@@ -1282,10 +1280,15 @@ function createClient(
 
   // Refused proofs for onAttestationRejected, told once the send that met them is over, so the hook may call the client.
   const refusals: { error: AttestationError; answer: unknown }[] = [];
+  let tellingRefusals = false;
+  /** One hook call at a time, so two refusals do not both register a new key. A call made meanwhile leaves its refusal to the one telling. */
   async function tellRefusals(): Promise<void> {
+    if (tellingRefusals) return;
+    tellingRefusals = true;
     for (let refusal = refusals.shift(); refusal; refusal = refusals.shift()) {
       await callRefusalHook(options.onAttestationRejected, refusal.error, refusal.answer);
     }
+    tellingRefusals = false;
   }
 
   // The device id, read or made on the first operation that needs it, then kept.
@@ -1349,6 +1352,8 @@ function createClient(
 
   // What became of new places that items can wait for, by the new place's ref.
   let newPlaces: Map<string, NewPlaceRecord> | undefined;
+  /** Whether `newPlaces` holds something storage does not. It is saved before the queue, so a sent place's id is never lost with its item. */
+  let newPlacesChanged = false;
   async function readNewPlaces(): Promise<Map<string, NewPlaceRecord>> {
     if (newPlaces) return newPlaces;
     const raw = await storage.getItem(newPlacesKey);
@@ -1368,6 +1373,7 @@ function createClient(
     for (const [k, v] of newPlaces) if (t - v.at > maxQueueAgeMs) newPlaces.delete(k);
     if (newPlaces.size === 0) await storage.removeItem(newPlacesKey);
     else await storage.setItem(newPlacesKey, JSON.stringify(Object.fromEntries(newPlaces)));
+    newPlacesChanged = false;
   }
   const isNewPlaceItem = (item: QueueItem) =>
     item.ref !== undefined && item.body.type === "report" && (item.body as { report?: { kind?: string } }).report?.kind === "new_place";
@@ -1511,7 +1517,7 @@ function createClient(
   // Outcomes are kept only for items a report(), review(), check() or reportReview() call is waiting on.
   const waiting = new Set<string>();
   const outcomes = new Map<string, Outcome>();
-  // Answers for onAnswered, kept until the queue is saved and then told in order.
+  // Answers for onAnswered, told in order once the flush or save that settled them is over.
   const answers: Answer[] = [];
   // Answers taken from `answers` whose onAnswered call has not returned or thrown yet.
   const telling = new Set<Answer>();
@@ -1522,6 +1528,7 @@ function createClient(
       // A new place sent without a readable id can't be followed, so its items are dropped too.
       const place = outcome.kind === "sent" ? newPlaceId(outcome.id) : undefined;
       newPlaces.set(item.ref!, place !== undefined && isPlaceId(place) ? { place, at: now() } : { dropped: true, at: now() });
+      newPlacesChanged = true;
     }
     if (options.onAnswered) answers.push({ ...(item.ref !== undefined ? { ref: item.ref } : {}), type: item.body.type, outcome });
   }
@@ -1561,7 +1568,7 @@ function createClient(
 
   async function flushQueue(ignoreBackoff: boolean): Promise<FlushResult> {
     const t = now();
-    // By key, as the queue can be read from storage again while a request is under way.
+    // By key, as other calls replace the queue while a request is under way.
     const done = new Set<string>();
     const tried = new Set<string>();
     let sent = 0;
@@ -1650,8 +1657,8 @@ function createClient(
   async function saveFlushed(done: ReadonlySet<string>, sent: number, dropped: number): Promise<FlushResult> {
     const kept = (await readQueue()).filter((item) => !done.has(item.localId));
     try {
-      await writeQueue(kept);
       await writeNewPlaces();
+      await writeQueue(kept);
     } catch (error) {
       // Nothing settled: the failed save is the answer.
       if (done.size === 0) throw error;
@@ -1762,6 +1769,7 @@ function createClient(
         if (oldest < 0) break;
         pushedOut.push(...queue.splice(oldest, 1));
       }
+      if (newPlacesChanged) await writeNewPlaces();
       await writeQueue(queue);
       if (wait) for (const item of items) waiting.add(item.localId);
       // Only once the save has gone through, as a failed one leaves these items in the queue.
@@ -2073,53 +2081,58 @@ function createClient(
     const list = await serial(readWaitingPhotos);
     if (list.length === 0) return;
     const settledKeys = new Set<string>();
-    for (const w of list) {
-      const drop = (reason: "new_place_dropped" | "photo_missing" | "rejected" | "expired", extra: { httpStatus?: number; error?: string } = {}) => {
-        settledKeys.add(w.key);
-        settledPhotos.push({ key: w.key, newPlace: w.newPlace, outcome: { status: "dropped", reason, ...extra } });
-      };
-      if (now() - w.queuedAt > maxQueueAgeMs) {
-        drop("expired");
-        continue;
+    try {
+      for (const w of list) {
+        const drop = (reason: "new_place_dropped" | "photo_missing" | "rejected" | "expired", extra: { httpStatus?: number; error?: string } = {}) => {
+          settledKeys.add(w.key);
+          settledPhotos.push({ key: w.key, newPlace: w.newPlace, outcome: { status: "dropped", reason, ...extra } });
+        };
+        if (now() - w.queuedAt > maxQueueAgeMs) {
+          drop("expired");
+          continue;
+        }
+        const status = options.resolveNewPlace ? await options.resolveNewPlace(w.newPlace) : ({ status: "waiting" } as const);
+        if (status.status === "dropped" || status.status === "unknown") {
+          drop("new_place_dropped");
+          continue;
+        }
+        if (status.status !== "sent") continue;
+        let files: Awaited<ReturnType<NonNullable<PhotoClientOptions["loadPhoto"]>>> = null;
+        try {
+          files = options.loadPhoto ? await options.loadPhoto(w.key) : null;
+        } catch {
+          continue; // the app could not read its files now; try again next flush
+        }
+        if (!files) {
+          drop("photo_missing");
+          continue;
+        }
+        let result: PhotoResult;
+        try {
+          result = await photoAnswer({ place: status.place, contributor: w.contributor, consent: true, full: files.full,
+            thumb: files.thumb,
+            ...(w.focus ? { focus: w.focus } : {}),
+            ...(w.caption ? { caption: w.caption } : {}),
+            ...(w.taken !== undefined ? { taken: w.taken } : {}),
+          });
+        } catch (error) {
+          // Anything else, such as full storage, says nothing about the files.
+          if (!(error instanceof FeedbackValidationError)) throw error;
+          drop("rejected", { httpStatus: 0, error: "invalid_files" });
+          continue;
+        }
+        if (result.status === "sent") {
+          settledKeys.add(w.key);
+          settledPhotos.push({ key: w.key, newPlace: w.newPlace, outcome: { status: "sent", id: result.id, place: status.place } });
+        } else if (result.status === "rejected" && !(result.httpStatus === 429 || result.httpStatus >= 500 || result.httpStatus === 408 || result.error?.startsWith("attestation"))) {
+          drop("rejected", { httpStatus: result.httpStatus, ...(result.error ? { error: result.error } : {}) });
+        }
+        // offline, rate limited, busy, a refused assertion or an app too old for photos: it stays for the next flush
       }
-      const status = options.resolveNewPlace ? await options.resolveNewPlace(w.newPlace) : ({ status: "waiting" } as const);
-      if (status.status === "dropped" || status.status === "unknown") {
-        drop("new_place_dropped");
-        continue;
-      }
-      if (status.status !== "sent") continue;
-      let files: Awaited<ReturnType<NonNullable<PhotoClientOptions["loadPhoto"]>>> = null;
-      try {
-        files = options.loadPhoto ? await options.loadPhoto(w.key) : null;
-      } catch {
-        continue; // the app could not read its files now; try again next flush
-      }
-      if (!files) {
-        drop("photo_missing");
-        continue;
-      }
-      let result: PhotoResult;
-      try {
-        result = await photoAnswer({ place: status.place, contributor: w.contributor, consent: true, full: files.full,
-          thumb: files.thumb,
-          ...(w.focus ? { focus: w.focus } : {}),
-          ...(w.caption ? { caption: w.caption } : {}),
-          ...(w.taken !== undefined ? { taken: w.taken } : {}),
-        });
-      } catch {
-        drop("rejected", { httpStatus: 0, error: "invalid_files" });
-        continue;
-      }
-      if (result.status === "sent") {
-        settledKeys.add(w.key);
-        settledPhotos.push({ key: w.key, newPlace: w.newPlace, outcome: { status: "sent", id: result.id, place: status.place } });
-      } else if (result.status === "rejected" && !(result.httpStatus === 429 || result.httpStatus >= 500 || result.httpStatus === 408 || result.error?.startsWith("attestation"))) {
-        drop("rejected", { httpStatus: result.httpStatus, ...(result.error ? { error: result.error } : {}) });
-      }
-      // offline, rate limited, busy, a refused assertion or an app too old for photos: it stays for the next flush
+    } finally {
+      // What is settled comes off the list even when a later photo throws, so the app is told of each once.
+      if (settledKeys.size > 0) await serial(async () => writeWaitingPhotos((await readWaitingPhotos()).filter((w) => !settledKeys.has(w.key))));
     }
-    if (settledKeys.size === 0) return;
-    await serial(async () => writeWaitingPhotos((await readWaitingPhotos()).filter((w) => !settledKeys.has(w.key))));
   }
 
   // The current pass, and a request for a new one already under way.
