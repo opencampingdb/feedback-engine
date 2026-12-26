@@ -1,6 +1,6 @@
 # Integrating with an Expo app
 
-This guide adds Open Camping DB feedback to an Expo (React Native) app with `@opencampingdb/feedback` from npm. The same client works on the web with a `localStorage` adapter ([On the web](#on-the-web)).
+This guide adds Open Camping DB feedback to an Expo (React Native) app with `@opencampingdb/feedback` from npm. The same client works on the web with a `localStorage` adapter ([On the web](#on-the-web)). For a native app, see [ocdb-swift](https://github.com/opencampingdb/ocdb-swift#send-feedback) or [ocdb-kotlin](https://github.com/opencampingdb/ocdb-kotlin#send-feedback), both in beta: this guide's rules hold for them too.
 
 ## Quick start
 

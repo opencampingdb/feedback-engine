@@ -12,6 +12,8 @@ It has five parts, and a photo kit that each app runs for itself (see Photos bel
 | [`packages/apply`](packages/apply) | Script and reusable GitHub workflow that runs hourly in `inbox`, applies the quality rules and keeps up to two PRs open on `data`: one for automatic changes, one for a person. |
 | [`packages/osm-notes`](packages/osm-notes) | Retired. It passed accepted changes to OpenStreetMap as notes; the data repository's MapRoulette challenges do that now. Kept because their tag rules follow its `tags.ts` and `changes.ts`. |
 
+Native apps have the same client in beta: `OpenCampingDBFeedback` in [ocdb-swift](https://github.com/opencampingdb/ocdb-swift#send-feedback) and `feedback` in [ocdb-kotlin](https://github.com/opencampingdb/ocdb-kotlin#send-feedback). A change to how the SDK checks, queues or sends goes in both.
+
 The `data` repository's [schemas](https://github.com/opencampingdb/data/tree/main/schema) and [facts reference](https://github.com/opencampingdb/data/blob/main/docs/connecting/facts.md) describe the records the parts read and write.
 
 ## Add feedback to an app
