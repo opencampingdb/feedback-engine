@@ -48,6 +48,6 @@
     "apply": "node dist/cli.js"
   },
   "dependencies": {
-    "@opencampingdb/feedback": "0.48.2"
+    "@opencampingdb/feedback": "0.48.3"
   }
 }

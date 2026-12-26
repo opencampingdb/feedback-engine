@@ -144,7 +144,8 @@ export interface ReleaseUpdateResult {
   /** Set when `status` is `failed`: what went wrong behind `reason`, such as the error an adapter call threw. */
   cause?: ReleaseUpdateCause;
   /**
-   * Set when this run's `applyChangesets` threw: the error it threw. The
+   * Set when this run's `applyChangesets` threw: the error it threw. Also set
+   * when a changeset did not match the manifest or did not decompress. The
    * updater then took the whole database, so `status`, `reason` and `cause`
    * say how that went: `replaced` when it worked.
    */
@@ -475,8 +476,8 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
   // <database sha256>`, a manifest whose whole database, taken after its changesets failed to
   // apply, was downloaded and then failed with <reason>, so it is not downloaded again. Or, as
   // `once <reason> <data_version> <database sha256>`, one whose whole database failed with a
-  // read or replace <reason>, held when a read or a replace fails again; its changesets are not
-  // applied again.
+  // read or replace <reason>, held when a read or a replace fails again, or was damaged after a
+  // damaged changeset, held when it is damaged again; its changesets are not applied again.
   const FAILED_KEY = "ocdb.release.failed";
   // Failures of a whole database that was downloaded in full, held at once: the bytes the
   // manifest names are wrong, as a download longer than the manifest's size is. A download
@@ -541,6 +542,8 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
     let dataVersion: string | null = null;
     // What this run's applyChangesets threw, when it did.
     let applyError: ReleaseUpdateCause | undefined;
+    // Whether that was a changeset damaged on its way, which may be sound next time, as may a whole database damaged after it.
+    let damagedOnTheWay = false;
     // The manifest's failed key, once the run is taking the whole database because its chain failed to apply.
     let wholeAfterApply: string | undefined;
     try {
@@ -584,7 +587,7 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
         const reason: ReleaseUpdateReason = HELD_REASONS.includes(held) ? (held as ReleaseUpdateReason) : "replace";
         const cause = {
           name: "WholeDatabaseHeld",
-          message: shorten(`an earlier update could not apply this manifest's changesets, then downloaded its whole database and failed with ${reason}, so it is not downloaded again until the manifest changes`),
+          message: shorten(`an earlier update could not use this manifest's changesets, then downloaded its whole database and failed with ${reason}, so it is not downloaded again until the manifest changes`),
         };
         return { status: "failed", dataVersion, reason, cause };
       }
@@ -595,7 +598,17 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
         // failed download leaves it on its release.
         let chain: Uint8Array[] | null = [];
         for (const entry of path) {
-          const bytes = await download(entry, maxChangeset);
+          let bytes: Uint8Array | "too_large";
+          try {
+            bytes = await download(entry, maxChangeset);
+          } catch (error) {
+            // One that is damaged where it is published would otherwise hold the app on its release until the manifest changes.
+            if (!(error instanceof UpdateStopped) || (error.reason !== "checksum" && error.reason !== "gunzip")) throw error;
+            applyError = error.detail;
+            damagedOnTheWay = true;
+            chain = null;
+            break;
+          }
           // Larger once gunzipped than the app can apply, as a manifest without
           // unpacked_bytes, or one that understates it, can hide: take the whole database instead.
           if (bytes === "too_large") {
@@ -664,7 +677,8 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
       // manifest, which a release brings several times a day, tries again.
       if (wholeAfterApply !== undefined) {
         if ((HELD_AT_ONCE as readonly string[]).includes(reason) && !(error instanceof UpdateStopped && error.stoppedShort)) {
-          await writeFailed(`whole ${reason} ${wholeAfterApply}`);
+          // Two damaged downloads in one run can be the network, so the whole database is taken once more.
+          await writeFailed(`${damagedOnTheWay ? "once" : "whole"} ${reason} ${wholeAfterApply}`);
         } else if ((HELD_ON_REPEAT as readonly string[]).includes(reason)) {
           // A read and a replace are one failure of the app's database: either after the other holds it.
           const before = await readFailed();

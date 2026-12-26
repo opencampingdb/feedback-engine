@@ -870,11 +870,13 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
   // An erasure stands for the history window: each contributor's latest review
   // and photo erasure, from this run and from applied erasures in the history.
   const erasedUpTo = (type: "review_erasure" | "photo_erasure") => {
-    const at = new Map<string, number>();
+    const latest = new Map<string, StoredFeedback>();
     for (const i of [...input.history.filter(wasApplied), ...pending]) {
-      if (i.type === type && i.contributor !== undefined) at.set(i.contributor, Math.max(at.get(i.contributor) ?? 0, time(i)));
+      if (i.type !== type || i.contributor === undefined) continue;
+      const before = latest.get(i.contributor);
+      if (before === undefined || byReceived(before, i) < 0) latest.set(i.contributor, i);
     }
-    return at;
+    return latest;
   };
   const reviewsErasedUpTo = erasedUpTo("review_erasure");
   const photosErasedUpTo = erasedUpTo("photo_erasure");
@@ -919,9 +921,10 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
       decide(item, "refused", "the review was removed by a moderator");
       continue;
     }
-    // A review or photo sent at or before the contributor's erasure is refused whichever run decides it,
-    // before it can be left waiting. A refused upload's files go on the removed list below.
-    const erasedAt =
+    // A review or photo sent before the contributor's erasure is refused whichever run decides it,
+    // before it can be left waiting. The ids tell which came first within a second, as those of one batch do.
+    // A refused upload's files go on the removed list below.
+    const erasure =
       item.contributor === undefined
         ? undefined
         : item.type === "review"
@@ -929,7 +932,7 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
           : item.type === "photo"
             ? photosErasedUpTo.get(item.contributor)
             : undefined;
-    if (erasedAt !== undefined && time(item) <= erasedAt) {
+    if (erasure !== undefined && byReceived(item, erasure) < 0) {
       decide(item, "refused", item.type === "review" ? "the contributor's reviews were erased at their request" : "the contributor asked for their photos to be removed");
       continue;
     }
@@ -988,7 +991,7 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
   const changedReviews = new Set<string>();
 
   // Erasures first, so a review the contributor sent before erasing is refused in this run too.
-  // A review sent at or before an erasure was refused above (reviewsErasedUpTo), this run's erasures included.
+  // A review sent before an erasure was refused above (reviewsErasedUpTo), this run's erasures included.
   applyReviewErasures(known.filter((i): i is ReviewErasureItem => i.type === "review_erasure"));
   applyReviews(known.filter((i): i is ReviewItem => i.type === "review"));
   applyReviewReports(known.filter((i): i is ReviewReportItem => i.type === "review_report"));
@@ -997,7 +1000,8 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
     newReviews.set(placeId, lines);
     record(placeId).rating = ratingOf(lines.filter((r) => isVisible(r, blocked)));
   }
-  // Erasures first, so a photo sent in the same run by an erased contributor is refused.
+  // Erasures first, so a photo sent in the same run by an erased contributor is refused, one sent after
+  // the erasure too: an erasure takes out every photo of theirs, so a repeated run would list that one as removed.
   const erased = applyErasures(known.filter((i): i is ErasureItem => i.type === "photo_erasure"));
   applyPhotos(known.filter((i): i is PhotoItem => i.type === "photo"), erased);
   // After photos, so a photo accepted or held in this run can be removed in it too.

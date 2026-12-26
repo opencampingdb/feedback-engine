@@ -53,12 +53,13 @@ const startsWith = (bytes: Uint8Array, at: number, text: string) => {
 
 /**
  * What a segment holds, read from its marker and the identifier at the start of its payload. Undefined for what a
- * decoder needs: every segment but comments and APP0 to APP15, a plain JFIF header, the colour profile and Adobe's
- * colour transform.
+ * decoder needs: the frame, its tables and scans, a plain JFIF header, the colour profile and Adobe's colour transform.
  */
 function metadataKind(bytes: Uint8Array, marker: number, payload: number, end: number): JpegMetadata | undefined {
   if (marker === 0xfe) return "comment";
-  if (marker < 0xe0 || marker > 0xef) return undefined;
+  // The number of lines and the restart interval have one length. Decoders read no JPG, DHP or EXP segment.
+  if (marker === 0xdc || marker === 0xdd) return end - payload === 2 ? undefined : "other";
+  if ((marker >= 0xc0 && marker <= 0xcf && marker !== 0xc8) || marker === 0xda || marker === 0xdb) return undefined;
   const holds = (text: string) => payload + text.length <= end && startsWith(bytes, payload, text);
   if (marker === 0xe1) return holds("Exif\0") ? "exif" : "xmp";
   if (marker === 0xed) return "iptc";
@@ -66,7 +67,7 @@ function metadataKind(bytes: Uint8Array, marker: number, payload: number, end: n
   // 14 bytes is a JFIF header without a thumbnail, which may show what a crop took away.
   if (marker === 0xe0 && holds("JFIF\0") && end - payload === 14) return undefined;
   if (marker === 0xe2 && holds("ICC_PROFILE\0")) return undefined;
-  if (marker === 0xee && holds("Adobe")) return undefined;
+  if (marker === 0xee && holds("Adobe") && end - payload <= 12) return undefined;
   return "other";
 }
 
@@ -94,7 +95,8 @@ function walk(bytes: Uint8Array): Walk {
       continue;
     }
     if (marker === 0xd9) return { metadata, end: offset + 2 };
-    if (offset + 4 > bytes.length) return { metadata, end: bytes.length, unreadable: offset };
+    // Cut short, or a second picture before the first one's end.
+    if (marker === 0xd8 || offset + 4 > bytes.length) return { metadata, end: bytes.length, unreadable: offset };
     const length = (bytes[offset + 2]! << 8) | bytes[offset + 3]!;
     if (length < 2 || offset + 2 + length > bytes.length) return { metadata, end: bytes.length, unreadable: offset };
     const kind = metadataKind(bytes, marker, offset + 4, offset + 2 + length);
@@ -144,8 +146,8 @@ export function jpegMetadata(bytes: Uint8Array): JpegMetadata[] {
 /**
  * The JPEG without its metadata: Exif and XMP (APP1, camera, time and often
  * GPS position), IPTC (APP13, author and captions), comments (COM), the
- * multi-picture index (APP2 `MPF`), every other application segment a decoder
- * does not need and everything after the end of image marker. The colour profile and the image data are kept as they are. When
+ * multi-picture index (APP2 `MPF`), every other segment a decoder does not
+ * need and everything after the end of image marker. The colour profile and the image data are kept as they are. When
  * the walk meets bytes it cannot read as JPEG segments, the metadata before
  * that point is still removed and the rest is kept. Gives back the same bytes
  * when there is nothing to remove.

@@ -99,6 +99,15 @@ describe("review erasure rules", () => {
     expect(out.reviews.get(PLACE)).toEqual([]);
   });
 
+  it("tells by the ids which came first within a second, as in one batch", () => {
+    const before = reviewItem("sam", OTHER);
+    const e = erasure("sam");
+    const after = reviewItem("sam", OTHER);
+    const out = rules([after, e, before], [line(1, "sam")]);
+    expect(out.outcome(before)).toBe("refused");
+    expect(out.outcome(after)).not.toBe("refused");
+  });
+
   it("honours a blocked contributor's erasure", () => {
     const e = erasure("bad");
     const out = rules([e], [{ ...line(1, "bad"), hidden: "moderator" }], ["bad"]);
