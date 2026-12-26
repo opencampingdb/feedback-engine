@@ -81,6 +81,8 @@ npm install @opencampingdb/ocdb-js
 
 Each version is published to npm from a tag in [ocdb-js](https://github.com/opencampingdb/ocdb-js), with provenance: npm shows the commit and the workflow that built it, and `npm audit signatures` checks it. [What changed by version](#what-changed-by-version) lists what changed in `@opencampingdb/feedback`, up to its last version. For `@opencampingdb/ocdb-js`, see its [releases](https://github.com/opencampingdb/ocdb-js/releases).
 
+SDK versions in these guides, such as "SDK 0.32.0", are those of `@opencampingdb/feedback`. Every version of `@opencampingdb/ocdb-js` has all of them.
+
 The client makes the device id and idempotency keys with `crypto.randomUUID` or `crypto.getRandomValues`, which Expo SDK 52 and later provide. Without either it falls back to `Math.random`, so on older setups add `react-native-get-random-values` and import it first, or pass your own `randomUUID` option.
 
 ## 3. Create one client
