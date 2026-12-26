@@ -167,6 +167,36 @@ describe("photo uploads", () => {
     });
   });
 
+  it("refuses a damaged photo, whose metadata can't all be removed, also when its place has no id yet", async () => {
+    const damaged = new Uint8Array([0xff, 0xd8, ...FRAME, 1, 0xff, 0xdb, 0xff, 0xf0, 1]);
+    const { c, uploads } = photoClient({ resolveNewPlace: async () => ({ status: "waiting" }), loadPhoto: async () => null });
+    for (const place of [PLACE, { newPlace: "np1" }]) {
+      const photo = { place, key: "k1", contributor: CONTRIBUTOR, consent: true };
+      await expect(c.photo({ ...photo, full: damaged, thumb: jpeg(2) })).rejects.toThrow("full is damaged: decode it and encode it again");
+      await expect(c.photo({ ...photo, full: jpeg(1), thumb: damaged })).rejects.toThrow("thumb is damaged: decode it and encode it again");
+    }
+    expect(uploads).toEqual([]);
+    expect((await c.queuedRefs()).waitingPhotoKeys).toEqual([]);
+  });
+
+  it("a photo whose place can't be looked up waits, without holding up the next", async () => {
+    let sent = false;
+    const { c, settled, uploads } = photoClient({
+      resolveNewPlace: async (ref: string) => {
+        if (!sent) return { status: "waiting" };
+        if (ref === "a") throw new Error("the app's storage is locked");
+        return { status: "sent", place: PLACE };
+      },
+      loadPhoto: async () => ({ full: jpeg(1), thumb: jpeg(2) }),
+    });
+    for (const ref of ["a", "b"]) await c.photo({ place: { newPlace: ref }, key: ref, contributor: CONTRIBUTOR, consent: true, full: jpeg(1), thumb: jpeg(2) });
+    sent = true;
+    await c.flush();
+    expect(uploads.length).toBe(1);
+    expect(settled.map((s) => s.key)).toEqual(["b"]);
+    expect((await c.queuedRefs()).waitingPhotoKeys).toEqual(["a"]);
+  });
+
   it("onPhotoSettled is called once for a waiting photo when two flushes overlap", async () => {
     let place: string | undefined;
     const { c, settled, uploads } = photoClient({

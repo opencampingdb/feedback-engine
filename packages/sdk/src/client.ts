@@ -20,7 +20,7 @@ import type {
 } from "./types.js";
 import { isFeedbackId, readProgress, type Progress } from "./progress.js";
 import { sha256Hex, sha256HexBytes } from "./sha256.js";
-import { stripJpegMetadata } from "./jpeg.js";
+import { jpegMetadata, stripJpegMetadata } from "./jpeg.js";
 import {
   IDEMPOTENCY_HEADER,
   MAX_PHOTO_BYTES,
@@ -1842,17 +1842,32 @@ function createClient(
     return answer;
   }
 
+  /**
+   * A photo's files without Exif and XMP (camera, time, GPS position) or any
+   * other metadata, whatever the app did. Adds to `problems` why they can't be
+   * sent. What is left of a damaged file can still say where it was taken, and
+   * a photo service refuses it.
+   */
+  function cleanPhotoFiles(input: Pick<PhotoInput, "full" | "thumb">, problems: string[]): { full: Uint8Array; thumb: Uint8Array } {
+    const clean = (name: "full" | "thumb") => {
+      const given = input[name];
+      const file = stripJpegMetadata(given instanceof Uint8Array ? given : new Uint8Array(given));
+      if (!isJpeg(file)) problems.push(`${name} is not a JPEG`);
+      else if (jpegMetadata(file).length > 0) problems.push(`${name} is damaged: decode it and encode it again`);
+      return file;
+    };
+    const files = { full: clean("full"), thumb: clean("thumb") };
+    if (files.full.length > MAX_PHOTO_BYTES) problems.push(`full is over ${MAX_PHOTO_BYTES} bytes`);
+    if (files.thumb.length > MAX_THUMB_BYTES) problems.push(`thumb is over ${MAX_THUMB_BYTES} bytes`);
+    return files;
+  }
+
   /** Sends a photo's meta in a header and both files, full then thumb, as the body. */
   async function photoAnswer(input: Omit<PhotoInput, "place" | "key"> & { place: string }): Promise<PhotoResult> {
     if (input.consent !== true) throw new ConsentRequiredError();
-    // Exif and XMP (camera, time, GPS position) are removed here, whatever the app did, and the meta describes the bytes sent.
-    const full = stripJpegMetadata(input.full instanceof Uint8Array ? input.full : new Uint8Array(input.full));
-    const thumb = stripJpegMetadata(input.thumb instanceof Uint8Array ? input.thumb : new Uint8Array(input.thumb));
     const problems: string[] = [];
-    if (!isJpeg(full)) problems.push("full is not a JPEG");
-    if (!isJpeg(thumb)) problems.push("thumb is not a JPEG");
-    if (full.length > MAX_PHOTO_BYTES) problems.push(`full is over ${MAX_PHOTO_BYTES} bytes`);
-    if (thumb.length > MAX_THUMB_BYTES) problems.push(`thumb is over ${MAX_THUMB_BYTES} bytes`);
+    // The meta describes the bytes sent.
+    const { full, thumb } = cleanPhotoFiles(input, problems);
     const focus = photoFocusOf(input.focus, problems);
     const caption = input.caption === undefined ? "" : tidyCaption(input.caption);
     if (problems.length > 0) throw new FeedbackValidationError(problems);
@@ -2036,6 +2051,9 @@ function createClient(
     if (status.status === "sent") return uploadPhoto({ ...rest, place: status.place });
     if (status.status === "dropped") throw new FeedbackValidationError([`the new place ${ref} was dropped, so its photo can't be sent`]);
     if (status.status === "unknown") throw new FeedbackValidationError([`no new_place report with the ref ${ref} is queued or was sent`]);
+    // Said now, while the app still has the picture, not once the place has its id.
+    cleanPhotoFiles(input, problems);
+    if (problems.length > 0) throw new FeedbackValidationError(problems);
     await serial(async () => {
       const list = await readWaitingPhotos();
       if (!list.some((w) => w.key === key)) list.push({
@@ -2091,7 +2109,12 @@ function createClient(
           drop("expired");
           continue;
         }
-        const status = options.resolveNewPlace ? await options.resolveNewPlace(w.newPlace) : ({ status: "waiting" } as const);
+        let status: NewPlaceStatus = { status: "waiting" };
+        try {
+          if (options.resolveNewPlace) status = await options.resolveNewPlace(w.newPlace);
+        } catch {
+          continue; // the app could not look the place up now; try again next flush
+        }
         if (status.status === "dropped" || status.status === "unknown") {
           drop("new_place_dropped");
           continue;

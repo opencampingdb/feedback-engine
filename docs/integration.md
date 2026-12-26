@@ -1234,6 +1234,10 @@ const feedback = createFeedbackClient({
 
 What an app moving to 0.46.0 needs to know. A minor version (0.37.0) adds a call, option, field or type, and before 1.0.0 may also break something, as noted here. A patch version (0.28.1) is a fix.
 
+- **0.48.1.** Fixes:
+  - `photo()` throws `FeedbackValidationError` for a JPEG that can't be read to its end, as what is left in it can still say where it was taken and a photo service refuses it. The files of a photo of a new place are checked when it is sent, not once the place has its id.
+  - A photo whose place `resolveNewPlace` can't look up, because it throws, waits for the next flush without holding up the others. Before, the flush stopped there and rejected.
+  - `contactProblem` reads a host with a final dot (`bit.ly.`, `www.facebook.com.`) as the same host.
 - **0.48.0.** Fixes to the queue, the hooks and photo metadata. Nothing an app sends to the feedback intake changes:
   - `onAttestationRejected` and `onPhotoSettled` are called once the flush or upload that led to them is over, and may themselves send, `flush()` or ask for a photo pass. One `onAttestationRejected` call runs at a time. Ask again from it only once a new key is registered, as an intake that refuses again calls it again. Before, a hook that waited for the client's own `flush()` never ended, and nor did the queue.
   - A new item is saved at once while a flush is under way. Before, even with `{ wait: false }`, it was saved only after that flush, and was lost if the app was closed first.

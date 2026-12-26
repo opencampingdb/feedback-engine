@@ -30,7 +30,7 @@ function memoryStorage(): StorageAdapter {
 const jpeg = (size: number, fill = 1) => {
   const bytes = new Uint8Array(size).fill(fill);
   // Opens with a quantisation table, which the client keeps.
-  bytes.set([0xff, 0xd8, 0xff, 0xdb]);
+  bytes.set([0xff, 0xd8, 0xff, 0xda, 0, 2]);
   return bytes;
 };
 
@@ -254,7 +254,7 @@ describe("photo client", () => {
   });
 
   it("knows a JPEG by its first bytes", () => {
-    expect(isJpeg(jpeg(4))).toBe(true);
+    expect(isJpeg(jpeg(6))).toBe(true);
     expect(isJpeg(new Uint8Array([0xff, 0xd8]))).toBe(false);
   });
 });
