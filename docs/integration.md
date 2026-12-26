@@ -1236,7 +1236,7 @@ What an app moving to 0.46.0 needs to know. A minor version (0.37.0) adds a call
 
 - **0.48.3.** The last planned version of `@opencampingdb/feedback`: the package is now the `feedback` half of `@opencampingdb/ocdb-js` ([Moving from the two packages](https://github.com/opencampingdb/ocdb-js/blob/main/docs/moving.md)). Fixes:
   - Nothing goes after the request to erase it: `eraseReviews` and `erasePhotos` drop the contributor's reviews and photo votes still queued. `erasePhotos` also takes their photos off the waiting list, which `onPhotoSettled` hears as `dropped` with the reason `erased`, and goes after a photo that is uploading. A photo whose place was still being looked up answers `rejected` with `httpStatus` 0 and the error `erased`.
-  - What a contributor sends after the request waits for it, so it is not erased too: a review or photo vote goes in a later flush, and `photo()` answers `offline` while the request cannot go.
+  - What a contributor sends after the request waits for it: a review or photo vote goes in a later flush, and `photo()` answers `offline` while the request cannot go. A review is then not erased too. A photo or photo vote that the same apply run decides as the request is still refused.
   - A correction waits with an earlier report about its place, and an item that always fails no longer holds up other places.
   - A waiting photo is kept through a refusal that is not the service's own JSON, and through a waiting list that cannot be read. `photo()` refuses a contributor the service would refuse.
   - An upload has 30 minutes, and its `attest` call `timeoutMs`. A stored device id that is not a UUID is made again, and a stored item that is not one is passed over.

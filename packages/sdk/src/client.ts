@@ -1583,8 +1583,8 @@ function createClient(
    * What a contributor sent after a request to erase waits for a flush after
    * the one that sends the request, as the intake erases what it receives in
    * the same second.
+   * `onlyErasureOf` sends that contributor's request to erase their photos and nothing else, so no other item is in its way.
    */
-  /** `onlyErasureOf` sends that contributor's request to erase their photos and nothing else, so no other item is in its way. */
   async function flushNow(flushOptions: FlushOptions = {}, onlyErasureOf?: string): Promise<FlushResult> {
     try {
       return await oneFlush(() => flushQueue(flushOptions.ignoreBackoff === true, onlyErasureOf));
