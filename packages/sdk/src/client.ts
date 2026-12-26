@@ -1271,6 +1271,23 @@ function createClient(
     return run;
   }
 
+  // Flushes run one at a time through a chain of their own, and hold the queue's chain only to read and save it,
+  // never during a request, so a new item is saved at once while a flush is under way.
+  let flushes: Promise<unknown> = Promise.resolve();
+  function oneFlush<T>(task: () => Promise<T>): Promise<T> {
+    const run = flushes.then(task, task);
+    flushes = run.catch(() => undefined);
+    return run;
+  }
+
+  // Refused proofs for onAttestationRejected, told once the send that met them is over, so the hook may call the client.
+  const refusals: { error: AttestationError; answer: unknown }[] = [];
+  async function tellRefusals(): Promise<void> {
+    for (let refusal = refusals.shift(); refusal; refusal = refusals.shift()) {
+      await callRefusalHook(options.onAttestationRejected, refusal.error, refusal.answer);
+    }
+  }
+
   // The device id, read or made on the first operation that needs it, then kept.
   let deviceId: string | undefined = options.deviceId;
   async function device(): Promise<string> {
@@ -1362,6 +1379,8 @@ function createClient(
   }
 
   type Sent = "sent" | "drop" | "stop";
+  /** `wait` is how long, in milliseconds, the intake asked for a kept item to wait. */
+  type Settled = { result: Sent; outcome?: Outcome; wait?: number };
 
   /**
    * What one item's answer means: `sent`, `drop`, or `stop` (kept, and the
@@ -1369,22 +1388,21 @@ function createClient(
    * it. Any other refusal drops it. A 429 with a retry-after waits that long.
    * The outcome is given back to be recorded, in order, by the caller.
    */
-  async function settle(item: QueueItem, status: number, answer: unknown, retryAfter: number): Promise<{ result: Sent; outcome?: Outcome }> {
+  function settle(status: number, answer: unknown, retryAfter: number): Settled {
     if (status >= 200 && status < 300) {
       const id = (answer as { id?: unknown } | null | undefined)?.id;
       // A 2xx without a readable body still means the intake has it.
       return { result: "sent", outcome: { kind: "sent", id: typeof id === "string" ? id : "", ...itemDecision(answer) } };
     }
     if (status === 429) {
-      waitForIntake(item, retryAfter);
-      return { result: "stop" };
+      return settleKept(status, retryAfter);
     }
     if (status >= 500 || status === 408) return { result: "stop" };
     // A refused assertion keeps the item: the next try brings a fresh
     // assertion or token. Any other 401 (an unknown app key) drops it.
     const error = attestationErrorIn(status, answer);
     if (error) {
-      await callRefusalHook(options.onAttestationRejected, error, answer);
+      refusals.push({ error, answer });
       return { result: "stop" };
     }
     // A refused human check keeps the item too: the next try brings a fresh token.
@@ -1445,10 +1463,10 @@ function createClient(
   }
 
   /** Sends one item to `POST /v1/feedback`. */
-  async function sendOne(item: QueueItem): Promise<{ result: Sent; outcome?: Outcome }> {
+  async function sendOne(item: QueueItem): Promise<Settled> {
     const res = await post(url, JSON.stringify(item.body), item.localId);
     if (!res) return { result: "stop" };
-    return settle(item, res.status, res.answer, res.retryAfter);
+    return settle(res.status, res.answer, res.retryAfter);
   }
 
   /**
@@ -1461,7 +1479,7 @@ function createClient(
    * the batch itself (400, 403, 413), which says nothing of each item: they
    * are sent one at a time so each gets its own answer.
    */
-  async function sendBatch(items: readonly QueueItem[]): Promise<{ result: Sent; outcome?: Outcome }[] | "fallback" | "singly"> {
+  async function sendBatch(items: readonly QueueItem[]): Promise<Settled[] | "fallback" | "singly"> {
     const res = await post(batchUrl, JSON.stringify({ items: items.map((item) => item.body), keys: items.map((item) => item.localId) }));
     if (!res) return items.map(() => ({ result: "stop" as const }));
     if (res.status === 404 || res.status === 405) return "fallback";
@@ -1472,41 +1490,22 @@ function createClient(
     if (res.status === 400 || res.status === 403 || res.status === 413) return "singly";
     const answers = (res.answer as { items?: unknown } | null | undefined)?.items;
     if (res.status === 200 && Array.isArray(answers) && answers.length === items.length) {
-      const out: { result: Sent; outcome?: Outcome }[] = [];
-      for (const [i, item] of items.entries()) {
-        const answer = answers[i] as { status?: unknown; retry_after?: unknown } | null;
+      return answers.map((given: unknown) => {
+        const answer = given as { status?: unknown; retry_after?: unknown } | null;
         // An item answer without a numeric status says nothing about the item: keep it to try again.
-        if (typeof answer?.status !== "number") {
-          out.push({ result: "stop" });
-          continue;
-        }
-        out.push(await settle(item, answer.status, answer, Number(answer.retry_after)));
-      }
-      return out;
+        return typeof answer?.status === "number" ? settle(answer.status, answer, Number(answer.retry_after)) : { result: "stop" as const };
+      });
     }
-    if (res.status >= 200 && res.status < 300) return Promise.all(items.map((item) => settle(item, res.status, undefined, NaN)));
-    const first = await settle(items[0]!, res.status, res.answer, res.retryAfter);
-    const rest = await Promise.all(
-      items.slice(1).map(async (item) => (first.result === "stop" ? settleKept(item, res.status, res.retryAfter) : settle(item, res.status, res.answer, res.retryAfter))),
-    );
-    return [first, ...rest];
+    if (res.status >= 200 && res.status < 300) return items.map(() => settle(res.status, undefined, NaN));
+    const first = settle(res.status, res.answer, res.retryAfter);
+    // The rest of a batch kept as a whole, without noting the refused proof again.
+    return items.map((_, i) => (i === 0 || first.result !== "stop" ? first : settleKept(res.status, res.retryAfter)));
   }
 
-  /** The rest of a batch kept as a whole: a 429's wait, without calling the refusal hook again. */
-  async function settleKept(item: QueueItem, status: number, retryAfter: number): Promise<{ result: Sent }> {
-    if (status === 429) waitForIntake(item, retryAfter);
-    return { result: "stop" };
-  }
-
-  /**
-   * Counts a 429 as a try and keeps the item until the wait it asked for is
-   * over, when it gave one in seconds, for at most a day.
-   */
-  function waitForIntake(item: QueueItem, retryAfter: number): void {
-    if (!(Number.isFinite(retryAfter) && retryAfter > 0)) return;
-    item.attempts += 1;
-    item.nextAttemptAt = now() + Math.min(retryAfter * 1000, MAX_INTAKE_WAIT_MS);
-    item.intakeWaitUntil = item.nextAttemptAt;
+  /** A kept item, with the wait a 429 asked for when it gave one in seconds, for at most a day. */
+  function settleKept(status: number, retryAfter: number): Settled {
+    if (status !== 429 || !(Number.isFinite(retryAfter) && retryAfter > 0)) return { result: "stop" };
+    return { result: "stop", wait: Math.min(retryAfter * 1000, MAX_INTAKE_WAIT_MS) };
   }
 
   // Outcomes are kept only for items a report(), review(), check() or reportReview() call is waiting on.
@@ -1549,120 +1548,152 @@ function createClient(
    * after the first answer that keeps an item to try again.
    */
   async function flushNow(flushOptions: FlushOptions = {}): Promise<FlushResult> {
-    const ignoreBackoff = flushOptions.ignoreBackoff === true;
-    const result = await serial(async () => {
-      const queue = await readQueue();
-      const known = await readNewPlaces();
-      const t = now();
-      const done = new Set<QueueItem>();
-      const tried = new Set<QueueItem>();
-      let sent = 0;
-      let dropped = 0;
-      let stopped = false;
-      // Times saved under a wrong clock. A queuedAt ahead of now came from a clock that was ahead, as did the
-      // item's next try, so it is due now. No other wait runs past the longest backoff, or a day for the intake's.
-      for (const item of queue) {
-        if (item.queuedAt > t) {
-          item.queuedAt = t;
-          item.nextAttemptAt = Math.min(item.nextAttemptAt, t);
-          if (item.intakeWaitUntil !== undefined) item.intakeWaitUntil = Math.min(item.intakeWaitUntil, t);
-        }
-        const longest = t + (item.intakeWaitUntil !== undefined ? MAX_INTAKE_WAIT_MS : MAX_DELAY_MS);
-        if (item.nextAttemptAt > longest) item.nextAttemptAt = longest;
-        if (item.intakeWaitUntil !== undefined && item.intakeWaitUntil > t + MAX_INTAKE_WAIT_MS) item.intakeWaitUntil = t + MAX_INTAKE_WAIT_MS;
-      }
+    try {
+      return await oneFlush(() => flushQueue(flushOptions.ignoreBackoff === true));
+    } finally {
+      await tellRefusals();
+      await tellAnswers();
+    }
+  }
+
+  /** The items a flush is sending or has settled, which a full queue does not drop. */
+  const sending = new Set<string>();
+
+  async function flushQueue(ignoreBackoff: boolean): Promise<FlushResult> {
+    const t = now();
+    // By key, as the queue can be read from storage again while a request is under way.
+    const done = new Set<string>();
+    const tried = new Set<string>();
+    let sent = 0;
+    let dropped = 0;
+    let stopped = false;
+    try {
       for (;;) {
-        // Outcomes are recorded in queue order within each round, as each item is reached.
-        const outcomes = new Map<QueueItem, Outcome>();
-        const due: QueueItem[] = [];
-        for (const item of queue) {
-          if (done.has(item) || tried.has(item)) continue;
-          if (t - item.queuedAt > maxQueueAgeMs) {
-            outcomes.set(item, { kind: "dropped", httpStatus: 0 });
-            done.add(item);
-            dropped += 1;
-            continue;
-          }
-          if (item.waitsFor !== undefined) {
-            const target = known.get(item.waitsFor);
-            if (target?.dropped) {
-              outcomes.set(item, { kind: "dropped", httpStatus: 0, reason: "new_place_dropped" });
-              done.add(item);
+        // Outcomes are recorded in queue order within each round.
+        const outcomes = new Map<string, Outcome>();
+        const due = await serial(async () => {
+          const queue = await readQueue();
+          const known = await readNewPlaces();
+          if (tried.size === 0 && done.size === 0) mendTimes(queue, t);
+          const found: QueueItem[] = [];
+          for (const item of queue) {
+            if (done.has(item.localId) || tried.has(item.localId)) continue;
+            const drop = (outcome: Outcome) => {
+              outcomes.set(item.localId, outcome);
+              done.add(item.localId);
               dropped += 1;
+            };
+            if (t - item.queuedAt > maxQueueAgeMs) {
+              drop({ kind: "dropped", httpStatus: 0 });
               continue;
             }
-            // Still waiting for its new place: kept unsent, and never in the way of the items after it.
-            if (!target?.place) continue;
-            (item.body as { place: string }).place = target.place;
-            delete item.waitsFor;
+            if (item.waitsFor !== undefined) {
+              const target = known.get(item.waitsFor);
+              if (target?.dropped) {
+                drop({ kind: "dropped", httpStatus: 0, reason: "new_place_dropped" });
+                continue;
+              }
+              // Still waiting for its new place: kept unsent, and never in the way of the items after it.
+              if (!target?.place) continue;
+              (item.body as { place: string }).place = target.place;
+              delete item.waitsFor;
+            }
+            if (item.intakeWaitUntil !== undefined && item.intakeWaitUntil <= t) delete item.intakeWaitUntil;
+            const dueAt = ignoreBackoff ? (item.intakeWaitUntil ?? 0) : item.nextAttemptAt;
+            if (stopped || dueAt > t || found.length >= maxBatchSize) continue;
+            found.push(item);
           }
-          if (item.intakeWaitUntil !== undefined && item.intakeWaitUntil <= t) delete item.intakeWaitUntil;
-          const dueAt = ignoreBackoff ? (item.intakeWaitUntil ?? 0) : item.nextAttemptAt;
-          if (stopped || dueAt > t || due.length >= maxBatchSize) continue;
-          due.push(item);
+          for (const item of found) sending.add(item.localId);
+          return found;
+        });
+        const results = new Map<string, Settled>();
+        (await sendDue(due)).forEach((one, i) => results.set(due[i]!.localId, one));
+        for (const [key, one] of results) {
+          tried.add(key);
+          if (one.outcome) outcomes.set(key, one.outcome);
+          if (one.result === "stop") {
+            stopped = true;
+            continue;
+          }
+          done.add(key);
+          if (one.result === "sent") sent += 1;
+          else dropped += 1;
         }
-        const attemptsBefore = new Map(due.map((item) => [item, item.attempts]));
-        const results = new Map<QueueItem, { result: Sent; outcome?: Outcome }>();
-        if (due.length === 1 || (due.length > 1 && !batchRoute)) {
-          for (const item of due) {
-            const one = await sendOne(item);
-            results.set(item, one);
-            if (one.result === "stop") break;
-          }
-        } else if (due.length > 1) {
-          let batch = await sendBatch(due);
-          if (batch === "fallback" || batch === "singly") {
-            // Without a batch route, from now on. After a refused batch, only for this round.
-            if (batch === "fallback") batchRoute = false;
-            batch = [];
-            for (const item of due) {
-              const one = await sendOne(item);
-              batch.push(one);
-              if (one.result === "stop") break;
+        await serial(async () => {
+          const queue = await readQueue();
+          for (const item of queue) {
+            const outcome = outcomes.get(item.localId);
+            if (outcome) record(item, outcome);
+            const one = results.get(item.localId);
+            if (one?.result !== "stop") continue;
+            item.attempts += 1;
+            if (one.wait === undefined) {
+              item.nextAttemptAt = t + backoffDelay(item.attempts, random);
+            } else {
+              item.nextAttemptAt = now() + one.wait;
+              item.intakeWaitUntil = item.nextAttemptAt;
             }
           }
-          batch.forEach((one, i) => results.set(due[i]!, one));
-        }
-        for (const [item, one] of results) {
-          tried.add(item);
-          if (one.outcome) outcomes.set(item, one.outcome);
-          if (one.result === "sent") {
-            sent += 1;
-            done.add(item);
-          } else if (one.result === "drop") {
-            dropped += 1;
-            done.add(item);
-          } else {
-            stopped = true;
-          }
-        }
-        for (const item of queue) {
-          const outcome = outcomes.get(item);
-          if (outcome) record(item, outcome);
-        }
-        for (const [item, one] of results) {
-          if (one.result === "stop" && item.attempts === attemptsBefore.get(item)) {
-            item.attempts += 1;
-            item.nextAttemptAt = t + backoffDelay(item.attempts, random);
-          }
-        }
+          for (const key of results.keys()) if (!done.has(key)) sending.delete(key);
+          // Settled items leave the queue now, so a call made before the flush ends neither counts nor saves them.
+          cachedQueue = queue.filter((item) => !done.has(item.localId));
+        });
         if (results.size === 0) break;
       }
-      const kept = queue.filter((item) => !done.has(item));
-      try {
-        await writeQueue(kept);
-        await writeNewPlaces();
-      } catch (error) {
-        // Nothing settled: the failed save is the answer.
-        if (done.size === 0) throw error;
-        // Items were sent or dropped, so their outcomes stand. The stored queue still holds them, and a later save
-        // (or a resend under the same idempotency key, after a restart) puts it right.
-        cachedQueue = kept;
+      return await serial(() => saveFlushed(done, sent, dropped));
+    } finally {
+      sending.clear();
+    }
+  }
+
+  /** Saves the queue without what a flush settled. */
+  async function saveFlushed(done: ReadonlySet<string>, sent: number, dropped: number): Promise<FlushResult> {
+    const kept = (await readQueue()).filter((item) => !done.has(item.localId));
+    try {
+      await writeQueue(kept);
+      await writeNewPlaces();
+    } catch (error) {
+      // Nothing settled: the failed save is the answer.
+      if (done.size === 0) throw error;
+      // Items were sent or dropped, so their outcomes stand. The stored queue still holds them, and a later save
+      // (or a resend under the same idempotency key, after a restart) puts it right.
+      cachedQueue = kept;
+    }
+    return { sent, dropped, remaining: kept.length };
+  }
+
+  /** Sends items together, or one at a time up to the first that is kept. */
+  async function sendDue(due: readonly QueueItem[]): Promise<Settled[]> {
+    if (due.length > 1 && batchRoute) {
+      const batch = await sendBatch(due);
+      if (batch !== "fallback" && batch !== "singly") return batch;
+      // Without a batch route, from now on. After a refused batch, only for this round.
+      if (batch === "fallback") batchRoute = false;
+    }
+    const results: Settled[] = [];
+    for (const item of due) {
+      const one = await sendOne(item);
+      results.push(one);
+      if (one.result === "stop") break;
+    }
+    return results;
+  }
+
+  /**
+   * Mends times saved under a wrong clock. A queuedAt ahead of now came from a clock that was ahead, as did the
+   * item's next try, so it is due now. No other wait runs past the longest backoff, or a day for the intake's.
+   */
+  function mendTimes(queue: readonly QueueItem[], t: number): void {
+    for (const item of queue) {
+      if (item.queuedAt > t) {
+        item.queuedAt = t;
+        item.nextAttemptAt = Math.min(item.nextAttemptAt, t);
+        if (item.intakeWaitUntil !== undefined) item.intakeWaitUntil = Math.min(item.intakeWaitUntil, t);
       }
-      return { sent, dropped, remaining: kept.length };
-    });
-    await tellAnswers();
-    return result;
+      const longest = t + (item.intakeWaitUntil !== undefined ? MAX_INTAKE_WAIT_MS : MAX_DELAY_MS);
+      if (item.nextAttemptAt > longest) item.nextAttemptAt = longest;
+      if (item.intakeWaitUntil !== undefined && item.intakeWaitUntil > t + MAX_INTAKE_WAIT_MS) item.intakeWaitUntil = t + MAX_INTAKE_WAIT_MS;
+    }
   }
 
   type Call = { input: Record<string, unknown> & { consent: boolean }; ref?: string | undefined };
@@ -1717,26 +1748,26 @@ function createClient(
     for (const call of calls) checkCall(call);
     if (calls.length === 0) return [];
     const ids = await serial(async () => {
-      const queue = await readQueue();
+      const queue = [...(await readQueue())];
       await readNewPlaces();
       const deviceId = await device();
       const items: QueueItem[] = [];
       for (const call of calls) items.push(await prepareItem(queue, call, type, deviceId));
       queue.push(...items);
-      if (wait) for (const item of items) waiting.add(item.localId);
-      try {
-        // Past the limit the oldest item goes, but never an erasure: when only erasures are left, they all stay.
-        while (queue.length > maxQueueLength) {
-          const oldest = queue.findIndex((item) => !ERASURES.has(item.body.type));
-          if (oldest < 0) break;
-          record(queue.splice(oldest, 1)[0]!, { kind: "dropped", httpStatus: 0 });
-        }
-        await writeQueue(queue);
-        await writeNewPlaces();
-      } catch (error) {
-        for (const item of items) waiting.delete(item.localId);
-        throw error;
+      // Past the limit the oldest item goes, but never an erasure: when only erasures are left, they all stay.
+      // Items being sent are not counted, as they are on their way out.
+      const pushedOut: QueueItem[] = [];
+      while (queue.reduce((n, item) => n + (sending.has(item.localId) ? 0 : 1), 0) > maxQueueLength) {
+        const oldest = queue.findIndex((item) => !ERASURES.has(item.body.type) && !sending.has(item.localId));
+        if (oldest < 0) break;
+        pushedOut.push(...queue.splice(oldest, 1));
       }
+      await writeQueue(queue);
+      if (wait) for (const item of items) waiting.add(item.localId);
+      // Only once the save has gone through, as a failed one leaves these items in the queue.
+      for (const item of pushedOut) record(item, { kind: "dropped", httpStatus: 0 });
+      // The items are saved, so a failure here is left to the next flush, which saves this again.
+      if (pushedOut.length > 0) await writeNewPlaces().catch(() => undefined);
       return items.map((item) => item.localId);
     });
     if (!wait) {
@@ -1744,11 +1775,9 @@ function createClient(
       void flushNow().catch(() => undefined);
       return ids.map(() => ({ status: "queued" }) as const);
     }
-    try {
-      await flushNow();
-    } finally {
-      for (const id of ids) waiting.delete(id);
-    }
+    // The items are saved, so a failed flush leaves them queued: an error here would have the app send them twice.
+    await flushNow().catch(() => undefined);
+    for (const id of ids) waiting.delete(id);
     return ids.map((localId) => {
       const outcome = outcomes.get(localId);
       outcomes.delete(localId);
@@ -1806,7 +1835,7 @@ function createClient(
   }
 
   /** Sends a photo's meta in a header and both files, full then thumb, as the body. */
-  async function uploadPhoto(input: Omit<PhotoInput, "place" | "key"> & { place: string }): Promise<PhotoResult> {
+  async function photoAnswer(input: Omit<PhotoInput, "place" | "key"> & { place: string }): Promise<PhotoResult> {
     if (input.consent !== true) throw new ConsentRequiredError();
     // Exif and XMP (camera, time, GPS position) are removed here, whatever the app did, and the meta describes the bytes sent.
     const full = stripJpegMetadata(input.full instanceof Uint8Array ? input.full : new Uint8Array(input.full));
@@ -1878,8 +1907,14 @@ function createClient(
       return { status: "update_required", ...(typeof answer.minimum === "string" ? { minimum: answer.minimum } : {}) };
     }
     const refused = attestationErrorIn(res.status, answer);
-    if (refused) await callRefusalHook(options.onAttestationRejected, refused, answer);
+    if (refused) refusals.push({ error: refused, answer });
     return { status: "rejected", httpStatus: res.status, ...(typeof answer.error === "string" ? { error: answer.error } : {}) };
+  }
+
+  async function uploadPhoto(input: Omit<PhotoInput, "place" | "key"> & { place: string }): Promise<PhotoResult> {
+    const result = await photoAnswer(input);
+    await tellRefusals();
+    return result;
   }
 
   /** Where the new place `ref` names stands (the feedback client's `newPlace`). */
@@ -2021,25 +2056,35 @@ function createClient(
     photoFlush ??= uploadWaitingPhotos().finally(() => {
       photoFlush = undefined;
     });
-    return photoFlush;
+    const run = photoFlush;
+    return (async () => {
+      try {
+        await run;
+      } finally {
+        // Told once the run is over, so a hook may flush again.
+        await tellRefusals();
+        for (let settled = settledPhotos.shift(); settled; settled = settledPhotos.shift()) await settlePhoto(settled);
+      }
+    })();
   }
+  const settledPhotos: PhotoSettled[] = [];
 
   async function uploadWaitingPhotos(): Promise<void> {
     const list = await serial(readWaitingPhotos);
     if (list.length === 0) return;
     const settledKeys = new Set<string>();
     for (const w of list) {
-      const drop = async (reason: "new_place_dropped" | "photo_missing" | "rejected" | "expired", extra: { httpStatus?: number; error?: string } = {}) => {
+      const drop = (reason: "new_place_dropped" | "photo_missing" | "rejected" | "expired", extra: { httpStatus?: number; error?: string } = {}) => {
         settledKeys.add(w.key);
-        await settlePhoto({ key: w.key, newPlace: w.newPlace, outcome: { status: "dropped", reason, ...extra } });
+        settledPhotos.push({ key: w.key, newPlace: w.newPlace, outcome: { status: "dropped", reason, ...extra } });
       };
       if (now() - w.queuedAt > maxQueueAgeMs) {
-        await drop("expired");
+        drop("expired");
         continue;
       }
       const status = options.resolveNewPlace ? await options.resolveNewPlace(w.newPlace) : ({ status: "waiting" } as const);
       if (status.status === "dropped" || status.status === "unknown") {
-        await drop("new_place_dropped");
+        drop("new_place_dropped");
         continue;
       }
       if (status.status !== "sent") continue;
@@ -2050,26 +2095,26 @@ function createClient(
         continue; // the app could not read its files now; try again next flush
       }
       if (!files) {
-        await drop("photo_missing");
+        drop("photo_missing");
         continue;
       }
       let result: PhotoResult;
       try {
-        result = await uploadPhoto({ place: status.place, contributor: w.contributor, consent: true, full: files.full,
+        result = await photoAnswer({ place: status.place, contributor: w.contributor, consent: true, full: files.full,
           thumb: files.thumb,
           ...(w.focus ? { focus: w.focus } : {}),
           ...(w.caption ? { caption: w.caption } : {}),
           ...(w.taken !== undefined ? { taken: w.taken } : {}),
         });
       } catch {
-        await drop("rejected", { httpStatus: 0, error: "invalid_files" });
+        drop("rejected", { httpStatus: 0, error: "invalid_files" });
         continue;
       }
       if (result.status === "sent") {
         settledKeys.add(w.key);
-        await settlePhoto({ key: w.key, newPlace: w.newPlace, outcome: { status: "sent", id: result.id, place: status.place } });
+        settledPhotos.push({ key: w.key, newPlace: w.newPlace, outcome: { status: "sent", id: result.id, place: status.place } });
       } else if (result.status === "rejected" && !(result.httpStatus === 429 || result.httpStatus >= 500 || result.httpStatus === 408 || result.error?.startsWith("attestation"))) {
-        await drop("rejected", { httpStatus: result.httpStatus, ...(result.error ? { error: result.error } : {}) });
+        drop("rejected", { httpStatus: result.httpStatus, ...(result.error ? { error: result.error } : {}) });
       }
       // offline, rate limited, busy, a refused assertion or an app too old for photos: it stays for the next flush
     }
@@ -2113,7 +2158,7 @@ function createClient(
       return { status: "ok", ...currentPass };
     }
     const refused = attestationErrorIn(res.status, answer);
-    if (refused) await callRefusalHook(options.onAttestationRejected, refused, answer);
+    if (refused) refusals.push({ error: refused, answer });
     return { status: "rejected", httpStatus: res.status, ...(typeof answer.error === "string" ? { error: answer.error } : {}) };
   }
 
@@ -2123,7 +2168,12 @@ function createClient(
     passRequest ??= requestPass().finally(() => {
       passRequest = undefined;
     });
-    return passRequest;
+    const request = passRequest;
+    return (async () => {
+      const result = await request;
+      await tellRefusals();
+      return result;
+    })();
   }
 
   /** Each id's progress at `path`, asked for in calls of up to MAX_PROGRESS_IDS ids that `isId` accepts. */

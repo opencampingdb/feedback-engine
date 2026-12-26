@@ -35,7 +35,7 @@ export function jpegSize(bytes: Uint8Array): { width: number; height: number } |
 }
 
 /** Metadata a JPEG can carry about where, when and with what it was taken, or who took it. */
-export type JpegMetadata = "exif" | "xmp" | "iptc" | "comment" | "multi_picture" | "after_end" | "unreadable";
+export type JpegMetadata = "exif" | "xmp" | "iptc" | "comment" | "multi_picture" | "after_end" | "other" | "unreadable";
 
 interface Walk {
   /** Segments that hold metadata, as [start, end) byte ranges, in file order. */
@@ -51,13 +51,23 @@ const startsWith = (bytes: Uint8Array, at: number, text: string) => {
   return true;
 };
 
-/** What a segment holds, read from its marker and the identifier at the start of its payload. */
-function metadataKind(bytes: Uint8Array, marker: number, payload: number): JpegMetadata | undefined {
-  if (marker === 0xe1) return startsWith(bytes, payload, "Exif\0") ? "exif" : "xmp";
-  if (marker === 0xed) return "iptc";
+/**
+ * What a segment holds, read from its marker and the identifier at the start of its payload. Undefined for what a
+ * decoder needs: every segment but comments and APP0 to APP15, a plain JFIF header, the colour profile and Adobe's
+ * colour transform.
+ */
+function metadataKind(bytes: Uint8Array, marker: number, payload: number, end: number): JpegMetadata | undefined {
   if (marker === 0xfe) return "comment";
-  if (marker === 0xe2 && startsWith(bytes, payload, "MPF\0")) return "multi_picture";
-  return undefined;
+  if (marker < 0xe0 || marker > 0xef) return undefined;
+  const holds = (text: string) => payload + text.length <= end && startsWith(bytes, payload, text);
+  if (marker === 0xe1) return holds("Exif\0") ? "exif" : "xmp";
+  if (marker === 0xed) return "iptc";
+  if (marker === 0xe2 && holds("MPF\0")) return "multi_picture";
+  // 14 bytes is a JFIF header without a thumbnail, which may show what a crop took away.
+  if (marker === 0xe0 && holds("JFIF\0") && end - payload === 14) return undefined;
+  if (marker === 0xe2 && holds("ICC_PROFILE\0")) return undefined;
+  if (marker === 0xee && holds("Adobe")) return undefined;
+  return "other";
 }
 
 /**
@@ -87,7 +97,7 @@ function walk(bytes: Uint8Array): Walk {
     if (offset + 4 > bytes.length) return { metadata, end: bytes.length, unreadable: offset };
     const length = (bytes[offset + 2]! << 8) | bytes[offset + 3]!;
     if (length < 2 || offset + 2 + length > bytes.length) return { metadata, end: bytes.length, unreadable: offset };
-    const kind = metadataKind(bytes, marker, offset + 4);
+    const kind = metadataKind(bytes, marker, offset + 4, offset + 2 + length);
     if (kind) metadata.push({ kind, start: offset, end: offset + 2 + length });
     offset += 2 + length;
     if (marker === 0xda) {
@@ -114,7 +124,9 @@ function walk(bytes: Uint8Array): Walk {
  * The metadata a JPEG still carries, in file order and named once each: Exif
  * and XMP (APP1), IPTC (APP13), comments (COM), a multi-picture index
  * (APP2 `MPF`), bytes other than zero after the end of image marker (often a
- * second picture with its own Exif), and `unreadable` when the bytes stop
+ * second picture with its own Exif), any `other` application segment a decoder
+ * does not need (a maker's notes, C2PA content credentials, a thumbnail), and
+ * `unreadable` when the bytes stop
  * being JPEG segments the walk can read. Empty for a clean file, and for any
  * file `stripJpegMetadata` gives back from a camera or picker's JPEG. A file
  * still `unreadable` after `stripJpegMetadata` is damaged: decode and encode
@@ -132,8 +144,8 @@ export function jpegMetadata(bytes: Uint8Array): JpegMetadata[] {
 /**
  * The JPEG without its metadata: Exif and XMP (APP1, camera, time and often
  * GPS position), IPTC (APP13, author and captions), comments (COM), the
- * multi-picture index (APP2 `MPF`) and everything after the end of image
- * marker. The colour profile and the image data are kept as they are. When
+ * multi-picture index (APP2 `MPF`), every other application segment a decoder
+ * does not need and everything after the end of image marker. The colour profile and the image data are kept as they are. When
  * the walk meets bytes it cannot read as JPEG segments, the metadata before
  * that point is still removed and the rest is kept. Gives back the same bytes
  * when there is nothing to remove.

@@ -1449,7 +1449,8 @@ export function createHandler(deps: Deps) {
       return json(400, { error: "sha256_mismatch" }, cors);
     }
     if (env.PHOTO_REFUSE_METADATA === "on") {
-      const metadata = [...new Set([...jpegMetadata(full), ...jpegMetadata(thumb)])];
+      // `other` is taken: SDKs before 0.48.0 leave those segments in.
+      const metadata = [...new Set([...jpegMetadata(full), ...jpegMetadata(thumb)])].filter((kind) => kind !== "other");
       if (metadata.length > 0) return json(422, { error: "photo_metadata", metadata }, cors);
     }
 

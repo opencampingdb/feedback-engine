@@ -29,7 +29,8 @@ function memoryStorage(): StorageAdapter {
 
 const jpeg = (size: number, fill = 1) => {
   const bytes = new Uint8Array(size).fill(fill);
-  bytes.set([0xff, 0xd8, 0xff, 0xe0]);
+  // Opens with a quantisation table, which the client keeps.
+  bytes.set([0xff, 0xd8, 0xff, 0xdb]);
   return bytes;
 };
 
