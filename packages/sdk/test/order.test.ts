@@ -436,6 +436,23 @@ describe("photos of a new place", () => {
     },
   );
 
+  it("answers erased, not offline, for one looked up while the request to erase could not go", async () => {
+    const { service, photos } = setup();
+    let look = () => {};
+    const looking = new Promise<void>((done) => (look = done));
+    const client = photos({
+      resolveNewPlace: async () => {
+        await looking;
+        return { status: "sent", place: PLACE };
+      },
+    });
+    service.mode = "offline";
+    const sending = waitingPhoto(client, "one");
+    expect(await client.erasePhotos({ contributor: SOMEONE, consent: true })).toEqual({ status: "queued" });
+    look();
+    expect(await sending).toEqual({ status: "rejected", httpStatus: 0, error: "erased" });
+  });
+
   it("tells of the erased photos when the request cannot be saved", async () => {
     const { faults, photos, settled } = setup();
     const client = photos();

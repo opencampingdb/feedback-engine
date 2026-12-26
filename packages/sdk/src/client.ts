@@ -2054,6 +2054,8 @@ function createClient(
     serial(async () => (await readQueue()).some((item) => item.body.type === "photo_erasure" && contributorOf(item) === contributor));
 
   async function uploadPhoto(input: Omit<PhotoInput, "place" | "key"> & { place: string }, erasuresBefore: number): Promise<PhotoResult> {
+    // First, as an app sends one answered `offline` again, and that one would follow the request.
+    if (erasuresOf(input.contributor) !== erasuresBefore) return ERASED;
     if (await isErasureQueued(input.contributor)) {
       await flushNow({ ignoreBackoff: true }, input.contributor).catch(() => undefined);
       if (await isErasureQueued(input.contributor)) return { status: "offline" };
