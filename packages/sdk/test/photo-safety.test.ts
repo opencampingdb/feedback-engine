@@ -179,6 +179,24 @@ describe("photo uploads", () => {
     expect((await c.queuedRefs()).waitingPhotoKeys).toEqual([]);
   });
 
+  it("a photo whose place can't be looked up waits, without holding up the next", async () => {
+    let sent = false;
+    const { c, settled, uploads } = photoClient({
+      resolveNewPlace: async (ref: string) => {
+        if (!sent) return { status: "waiting" };
+        if (ref === "a") throw new Error("the app's storage is locked");
+        return { status: "sent", place: PLACE };
+      },
+      loadPhoto: async () => ({ full: jpeg(1), thumb: jpeg(2) }),
+    });
+    for (const ref of ["a", "b"]) await c.photo({ place: { newPlace: ref }, key: ref, contributor: CONTRIBUTOR, consent: true, full: jpeg(1), thumb: jpeg(2) });
+    sent = true;
+    await c.flush();
+    expect(uploads.length).toBe(1);
+    expect(settled.map((s) => s.key)).toEqual(["b"]);
+    expect((await c.queuedRefs()).waitingPhotoKeys).toEqual(["a"]);
+  });
+
   it("onPhotoSettled is called once for a waiting photo when two flushes overlap", async () => {
     let place: string | undefined;
     const { c, settled, uploads } = photoClient({

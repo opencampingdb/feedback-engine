@@ -2109,7 +2109,12 @@ function createClient(
           drop("expired");
           continue;
         }
-        const status = options.resolveNewPlace ? await options.resolveNewPlace(w.newPlace) : ({ status: "waiting" } as const);
+        let status: NewPlaceStatus = { status: "waiting" };
+        try {
+          if (options.resolveNewPlace) status = await options.resolveNewPlace(w.newPlace);
+        } catch {
+          continue; // the app could not look the place up now; try again next flush
+        }
         if (status.status === "dropped" || status.status === "unknown") {
           drop("new_place_dropped");
           continue;
