@@ -37,7 +37,7 @@ A photo still waiting 90 days after it arrived is refused. The run asks for the 
 ## Send a photo
 
 ```ts
-import { createPhotoClient } from "@opencampingdb/feedback";
+import { createPhotoClient } from "@opencampingdb/ocdb-js/feedback";
 
 const photos = createPhotoClient({
   endpoint: "https://photos-upload.example.com", // your photo intake
@@ -186,7 +186,7 @@ Photo reports, removals and erasures get records too, under the feedback id thei
 Give each photo a Report action:
 
 ```ts
-import { PHOTO_REPORT_REASONS } from "@opencampingdb/feedback";
+import { PHOTO_REPORT_REASONS } from "@opencampingdb/ocdb-js/feedback";
 // spam_ad, offensive, off_topic, not_this_place, personal_details, copyright, illegal
 
 await photos.reportPhoto({ place, photo: "pho_01JC...", reason: "personal_details", contributor, consent: true });
@@ -270,7 +270,7 @@ From SDK 0.23.0, to make that unnecessary, give the app key `contributor_proof_k
 On your server, for the signed-in account only, right before the app removes a photo or erases its photos:
 
 ```ts
-import { signContributorProof } from "@opencampingdb/feedback";
+import { signContributorProof } from "@opencampingdb/ocdb-js/feedback";
 
 // privateKey: a WebCrypto Ed25519 key, made once with
 // crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]) and kept on the server.

@@ -126,7 +126,7 @@ Answers: `202 {"id","code","token"}` for a claim or listing, `202 {"id"}` for an
 Owner calls send at once and never queue, because the token in the answer is shown only once. They throw `OwnerTermsRequiredError` without the tick, `FeedbackValidationError` for a bad payload and `OwnerRequestError` (with `httpStatus`, 0 when offline) when the intake refuses or cannot be reached.
 
 ```ts
-import { OWNER_TERMS_SUMMARY, OWNER_TERMS_URL } from "@opencampingdb/feedback";
+import { OWNER_TERMS_SUMMARY, OWNER_TERMS_URL } from "@opencampingdb/ocdb-js/feedback";
 
 // Show OWNER_TERMS_SUMMARY, a link to OWNER_TERMS_URL and a tick box first.
 const { id, code, token } = await feedback.ownerClaim({

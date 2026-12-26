@@ -1,18 +1,28 @@
 # Open Camping DB feedback engine
 
-Lets any app send reports, reviews and checks about places in [Open Camping DB](https://github.com/opencampingdb/data). Each submission passes quality rules and reaches the public `opencampingdb/data` repository as a pull request.
+The service behind feedback in [Open Camping DB](https://github.com/opencampingdb/data). It takes the reports, reviews and checks apps send about places, applies quality rules, and passes what is accepted to the public `opencampingdb/data` repository as a pull request.
+
+**Building an app? Use an SDK.** Each one reads places and sends feedback:
+
+| Your app | SDK | Read places | Send feedback |
+| --- | --- | --- | --- |
+| JavaScript, TypeScript, React Native, web | [ocdb-js](https://github.com/opencampingdb/ocdb-js#readme) | [`@opencampingdb/ocdb-js/places`](https://github.com/opencampingdb/ocdb-js/blob/main/docs/places.md) | [`@opencampingdb/ocdb-js/feedback`](https://github.com/opencampingdb/ocdb-js/blob/main/docs/feedback.md) |
+| Swift: iPhone, iPad, Mac | [ocdb-swift](https://github.com/opencampingdb/ocdb-swift#readme) (beta) | [`OpenCampingDBPlaces`](https://github.com/opencampingdb/ocdb-swift#quickstart) | [`OpenCampingDBFeedback`](https://github.com/opencampingdb/ocdb-swift#send-feedback) |
+| Kotlin: Android | [ocdb-kotlin](https://github.com/opencampingdb/ocdb-kotlin#readme) (beta) | [`places`](https://github.com/opencampingdb/ocdb-kotlin#quickstart) | [`feedback`](https://github.com/opencampingdb/ocdb-kotlin#send-feedback) |
+
+To get an app key, open an issue with the **App key** form in this repository.
+
+## What is here
 
 It has five parts, and a photo kit that each app runs for itself (see Photos below):
 
 | Package | What it does |
 |---|---|
-| [`packages/sdk`](packages/sdk) (`@opencampingdb/feedback`) | Client for React Native, Expo and the web. Queues submissions offline, retries with backoff, keeps a random per-install device id and refuses to send without consent. Sends a traveller's whole edit of a place in one call (`reportFacts`), and holds reports, checks, reviews and photos about a place the traveller has just added until it has its id. |
+| [`packages/sdk`](packages/sdk) (`@opencampingdb/feedback`) | The checks and types the other parts share with the SDKs, and the last version of the old feedback package, which is now part of [ocdb-js](https://github.com/opencampingdb/ocdb-js#readme). |
 | [`packages/intake`](packages/intake) | Cloudflare Worker at `POST /v1/feedback`, and `POST /v1/feedback/batch` for up to 50 items under one attestation (with its D1 database, `RECENT_LIST`). When an app deploys it as its own photo service, it also takes `POST /v1/photos`. Checks the app key, the schema and consent, App Attest or Play Integrity when the key requires it, rate limits, removes contact details from free text, hashes the device and contributor ids and writes one JSON file per submission to the private `inbox` repository. |
 | [`packages/photos`](packages/photos) | Photo kit: a Cloudflare Worker an app runs to serve its published photos and photo records from R2 to its attested installs with a photo pass, and to servers with a photo key, behind the edge cache, with a per-address limit, daily read caps and an off switch. |
 | [`packages/apply`](packages/apply) | Script and reusable GitHub workflow that runs hourly in `inbox`, applies the quality rules and keeps up to two PRs open on `data`: one for automatic changes, one for a person. |
 | [`packages/osm-notes`](packages/osm-notes) | Retired. It passed accepted changes to OpenStreetMap as notes; the data repository's MapRoulette challenges do that now. Kept because their tag rules follow its `tags.ts` and `changes.ts`. |
-
-Native apps have the same client in beta: `OpenCampingDBFeedback` in [ocdb-swift](https://github.com/opencampingdb/ocdb-swift#send-feedback) and `feedback` in [ocdb-kotlin](https://github.com/opencampingdb/ocdb-kotlin#send-feedback). A change to how the SDK checks, queues or sends goes in both.
 
 The `data` repository's [schemas](https://github.com/opencampingdb/data/tree/main/schema) and [facts reference](https://github.com/opencampingdb/data/blob/main/docs/connecting/facts.md) describe the records the parts read and write.
 
@@ -20,7 +30,7 @@ The `data` repository's [schemas](https://github.com/opencampingdb/data/tree/mai
 
 ```ts
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { createFeedbackClient, CONSENT_TEXT, ATTRIBUTION } from "@opencampingdb/feedback";
+import { createFeedbackClient, CONSENT_TEXT, ATTRIBUTION } from "@opencampingdb/ocdb-js/feedback";
 
 const feedback = createFeedbackClient({
   endpoint: "https://ocdb-feedback-intake.scrytch.workers.dev",
@@ -42,7 +52,7 @@ await feedback.report({ place: null, location, report: { kind: "new_place", name
 await feedback.reportFacts({ place: { newPlace: "draft-7" }, facts: { showers: true }, consent: true });
 ```
 
-Show `ATTRIBUTION` wherever the data appears, and call `feedback.flush()` when the app returns to the foreground. The intake answers a fact report, contact report, doubt or new place `live` or `held` (with a reason code) as it arrives, and a live change reaches every app within about 30 seconds on the recent list, which apps lay over their release with `withRecentChanges`. An install's reports about one place in a day count once against the install's and the contributor's daily limits, so a full edit of a place costs the traveller one submission. Each report still counts against the app's limit. [docs/integration.md](docs/integration.md) walks through an Expo app step by step. To get an app key, open an issue with the **App key** form in this repository.
+Show `ATTRIBUTION` wherever the data appears, and call `feedback.flush()` when the app returns to the foreground. The intake answers a fact report, contact report, doubt or new place `live` or `held` (with a reason code) as it arrives, and a live change reaches every app within about 30 seconds on the recent list, which apps lay over their release with `withRecentChanges`. An install's reports about one place in a day count once against the install's and the contributor's daily limits, so a full edit of a place costs the traveller one submission. Each report still counts against the app's limit. [docs/integration.md](docs/integration.md) walks through an Expo app step by step.
 
 ## Reviews
 

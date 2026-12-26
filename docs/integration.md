@@ -1,6 +1,6 @@
 # Integrating with an Expo app
 
-This guide adds Open Camping DB feedback to an Expo (React Native) app with `@opencampingdb/feedback` from npm. The same client works on the web with a `localStorage` adapter ([On the web](#on-the-web)). For a native app, see [ocdb-swift](https://github.com/opencampingdb/ocdb-swift#send-feedback) or [ocdb-kotlin](https://github.com/opencampingdb/ocdb-kotlin#send-feedback), both in beta: this guide's rules hold for them too.
+This guide adds Open Camping DB feedback to an Expo (React Native) app with `@opencampingdb/ocdb-js` from npm. If your app has `@opencampingdb/feedback`, that package is now the `feedback` half of this one: see [Moving from the two packages](https://github.com/opencampingdb/ocdb-js/blob/main/docs/moving.md). The same client works on the web with a `localStorage` adapter ([On the web](#on-the-web)). For a native app, see [ocdb-swift](https://github.com/opencampingdb/ocdb-swift#send-feedback) or [ocdb-kotlin](https://github.com/opencampingdb/ocdb-kotlin#send-feedback), both in beta: this guide's rules hold for them too.
 
 ## Quick start
 
@@ -10,7 +10,7 @@ Get an app key (section 1), install the SDK from npm (section 2), then:
 // feedback.ts: make the client once and import it everywhere.
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Application from "expo-application";
-import { createFeedbackClient } from "@opencampingdb/feedback";
+import { createFeedbackClient } from "@opencampingdb/ocdb-js/feedback";
 
 export const feedback = createFeedbackClient({
   endpoint: "https://ocdb-feedback-intake.scrytch.workers.dev", // Open Camping DB's intake
@@ -24,7 +24,7 @@ export const feedback = createFeedbackClient({
 // Anywhere in the app.
 import { useEffect } from "react";
 import { Alert, AppState } from "react-native";
-import { CONSENT_TEXT, CONSENT_TITLE } from "@opencampingdb/feedback";
+import { CONSENT_TEXT, CONSENT_TITLE } from "@opencampingdb/ocdb-js/feedback";
 import { feedback } from "./feedback";
 
 // 1. Ask once, store the answer, and pass consent: true only after the traveller agreed.
@@ -76,12 +76,10 @@ Install the SDK:
 
 ```sh
 npx expo install @react-native-async-storage/async-storage expo-application
-npm install @opencampingdb/feedback
+npm install @opencampingdb/ocdb-js
 ```
 
-Each version is published to npm from a `sdk-v<version>` tag in this repository, with provenance: npm shows the commit and the workflow that built it, and `npm audit signatures` checks it. The GitHub release for each tag lists what changed, and [What changed by version](#what-changed-by-version) lists the changes an app needs to know about.
-
-To build it from source instead, clone this repository, run `npm ci`, `npm run build -w packages/sdk` and `npm pack -w packages/sdk`, and install the `opencampingdb-feedback-<version>.tgz` it writes.
+Each version is published to npm from a tag in [ocdb-js](https://github.com/opencampingdb/ocdb-js), with provenance: npm shows the commit and the workflow that built it, and `npm audit signatures` checks it. [What changed by version](#what-changed-by-version) lists what changed in `@opencampingdb/feedback`, up to its last version. For `@opencampingdb/ocdb-js`, see its [releases](https://github.com/opencampingdb/ocdb-js/releases).
 
 The client makes the device id and idempotency keys with `crypto.randomUUID` or `crypto.getRandomValues`, which Expo SDK 52 and later provide. Without either it falls back to `Math.random`, so on older setups add `react-native-get-random-values` and import it first, or pass your own `randomUUID` option.
 
@@ -205,7 +203,7 @@ A charge is decided as other facts are, with one more hold: a `charge` or `charg
 Values from OpenStreetMap are kept as OSM has them, so a place may hold a charge out of the syntax, such as `$12`. `parseCharge(value)` reads a charge into `{ amount, currency, unit?, per? }` and returns null for one it can't read: show that value as written. `chargeConditions(value)` reads each exception of a `charge_conditional` into `{ charge, condition }`, or returns null. Prices change, so show when a charge was set: `fact_dates` for a value from feedback, or the place's `osm.timestamp` for one from OSM.
 
 ```ts
-import { chargeConditions, parseCharge } from "@opencampingdb/feedback";
+import { chargeConditions, parseCharge } from "@opencampingdb/ocdb-js/feedback";
 
 parseCharge("57 AUD/night"); // { amount: 57, currency: "AUD", per: "night" }
 parseCharge("$12"); // null: show it as written
@@ -219,7 +217,7 @@ What a traveller paid is no longer collected, and the SDK has no `fee()` call. T
 `opening_hours` must be OSM opening_hours syntax, as the [specification](https://wiki.openstreetmap.org/wiki/Key:opening_hours/specification) (version 0.7.4) writes it and opening_hours.js 3.15, the reference implementation the OSM wiki names, reads it. `openingHoursProblem(value)` answers null for a good value, or why it isn't one, naming the first character that doesn't fit and, for common mistakes, how to write it. `isOpeningHours` answers true or false. A report that fails is refused with the same reason.
 
 ```ts
-import { openingHoursProblem } from "@opencampingdb/feedback";
+import { openingHoursProblem } from "@opencampingdb/ocdb-js/feedback";
 
 openingHoursProblem("Mo-Su 06:00-22:00"); // null
 openingHoursProblem("Mon-Sun 6am-10pm"); // 'not OSM opening_hours syntax at character 1 ("Mon-Sun 6am-"): write weekdays as two letters: Mo Tu We Th Fr Sa Su'
@@ -230,7 +228,7 @@ Every value the check accepts parses in opening_hours.js, and it accepts every A
 **Open months.** `openMonths(value)` reads the months an `opening_hours` value says the place is open, so every app can show a season the same way, such as "Open Apr to Oct". It answers one month range of two different months, which `monthsInRange` reads, or null when it can't tell for certain. It reads a month range alone or followed by weekdays and clock times, a date range of whole months (`Feb 01-Nov 30` is `Feb-Nov`), and a month range on its own that is `closed` or `off`, as the months around it. It answers null for times only, sunrise and sunset, week numbers, years, dates that aren't whole months, holidays, more than one month range or rule, comments, `unknown`, and values that aren't OSM syntax. Show no season for null.
 
 ```ts
-import { openMonths } from "@opencampingdb/feedback";
+import { openMonths } from "@opencampingdb/ocdb-js/feedback";
 
 openMonths("Apr-Oct Mo-Su 08:00-18:00"); // "Apr-Oct"
 openMonths("Dec-Feb"); // "Dec-Feb"
@@ -243,7 +241,7 @@ openMonths("Jan-Mar,Jun-Aug"); // null
 Write open months with `withOpenMonths(value, range)`, from one From and To month pair, so `openMonths` always reads it back. It puts the range in front of the weekly hours, replacing the months `openMonths` reads. It throws `RangeError` and writes nothing when the range isn't two different months, or when the value is anything other than empty, plain weekdays and clock times, or one month range followed by them. Leave such a value for the traveller to edit by hand. `withoutOpenMonths(value)` takes the open months off again and gives the weekly hours, or `""` when only months were left. A value `openMonths` answers null for comes back unchanged.
 
 ```ts
-import { withOpenMonths, withoutOpenMonths } from "@opencampingdb/feedback";
+import { withOpenMonths, withoutOpenMonths } from "@opencampingdb/ocdb-js/feedback";
 
 withOpenMonths("", "Apr-Oct"); // "Apr-Oct"
 withOpenMonths("Mo-Su 08:00-18:00", "Apr-Oct"); // "Apr-Oct Mo-Su 08:00-18:00"
@@ -258,7 +256,7 @@ withoutOpenMonths("Dec-Feb"); // ""
 `seasonal_closure` is retired: the open months in `opening_hours` replace it. Released places may still carry it, and `PlaceFacts` keeps it (marked deprecated) so they type-check and read. A `fact` report, a doubt or owner facts that name it are refused with `seasonal_closure is retired: send the months in opening_hours with withOpenMonths`. `RETIRED_FACTS` lists the retired facts, so a report screen built from `SITE_FEATURES` can leave them out, and `retiredFactProblem(fact)` gives the refusal reason, or null for a fact that can be sent.
 
 ```ts
-import { RETIRED_FACTS, SITE_FEATURES, withOpenMonths } from "@opencampingdb/feedback";
+import { RETIRED_FACTS, SITE_FEATURES, withOpenMonths } from "@opencampingdb/ocdb-js/feedback";
 
 const reportable = SITE_FEATURES.filter((f) => !RETIRED_FACTS.includes(f));
 await feedback.report({ place, report: { kind: "fact", fact: "opening_hours", value: withOpenMonths(hours, "Apr-Oct") }, consent: true });
@@ -269,7 +267,7 @@ await feedback.report({ place, report: { kind: "fact", fact: "opening_hours", va
 `pets_months` only means something while `pets` is `seasonal`. It is one OSM month range, which may wrap the year end (`Dec-Feb`), as in OSM's `dog:conditional=yes @ (May-Sep)`, and `isMonthRange` checks it. A report of it for a place whose `pets` is anything else is held for a person (`not_seasonal`). When `pets` is set to a value other than `seasonal`, the place's `pets_months` comes off with it: the intake lists both changes, the second with `value: null`. To clear the months alone, send a `doubt` about `pets_months`. `monthsInRange(range)` gives the months a range covers, 1 to 12 from its first month, so the app can tell whether dogs are allowed on the day a traveller is going:
 
 ```ts
-import { monthsInRange } from "@opencampingdb/feedback";
+import { monthsInRange } from "@opencampingdb/ocdb-js/feedback";
 
 await feedback.report({ place, report: { kind: "fact", fact: "pets_months", value: "May-Sep" }, consent: true });
 monthsInRange("Dec-Feb"); // [12, 1, 2]
@@ -285,7 +283,7 @@ const dogsOk = record.facts.pets !== "seasonal" || monthsInRange(record.facts.pe
 `contactProblem(fact, value)` returns what is wrong with a contact or an address, or `null` when it passes, so the app can check before sending. A website or social page must be an https address on a public host (no IP addresses or local names, see `isPublicHttpsUrl`) and not a link shortener (`LINK_SHORTENERS`). `facebook` must be on facebook.com or fb.com, `instagram` on instagram.com, `tiktok` on tiktok.com and `x` on x.com or twitter.com, or a subdomain such as www or m (`SOCIAL_HOSTS`). A phone is 6 to 20 characters of digits and spaces after an optional `+`, with at least 6 digits. The facts it covers are `CONTACT_FACTS`.
 
 ```ts
-import { contactProblem } from "@opencampingdb/feedback";
+import { contactProblem } from "@opencampingdb/ocdb-js/feedback";
 
 contactProblem("facebook", "https://www.facebook.com/lakecamp"); // null
 contactProblem("website", "https://bit.ly/camp"); // "must not be a link shortener"
@@ -295,7 +293,7 @@ contactProblem("instagram", "https://park.example.org/insta"); // "must be on in
 An address is checked as the data's `schema/place.schema.json` has it: a `street` or, for a rural address, a named `place`, and any of `unit`, `housenumber`, `suburb`, `state` (one of `ADDRESS_STATES`: `NSW`, `VIC`, `QLD`, `SA`, `WA`, `TAS`, `NT`, `ACT`) and `postcode` (four digits). Each text field is 1 to 100 characters (`MAX_ADDRESS_FIELD_LENGTH`), holds no email address, phone number or link, and passes `textProblem` (a field of digits alone is only checked for contact details). Fields are stored trimmed, and unknown fields such as `city` are refused. `addressProblems(value)` lists what is wrong, empty for a good address, and `isAddress(value)` is the yes or no.
 
 ```ts
-import { addressProblems } from "@opencampingdb/feedback";
+import { addressProblems } from "@opencampingdb/ocdb-js/feedback";
 
 const address = { housenumber: "12", street: "Lake Road", suburb: "Lakeside", state: "VIC" as const, postcode: "3999" };
 addressProblems(address); // []
@@ -419,7 +417,7 @@ A check's or review's visit may not be after the day already started anywhere (U
 Ask travellers not to put names, email addresses or phone numbers in notes or reviews. The intake removes contact details it finds, and reviews that still contain personal details, advertising or offensive language (also when spelled with spaces or symbols) are refused. The SDK has the same checks, so the app can catch a problem while the traveller is still typing:
 
 ```ts
-import { firstProblem, tidyName, tidyText } from "@opencampingdb/feedback";
+import { firstProblem, tidyName, tidyText } from "@opencampingdb/ocdb-js/feedback";
 
 const name = tidyName("LAKE EPPALOCK REST AREA"); // "Lake Eppalock Rest Area"
 const note = tidyText("GREAT SPOT!!!! LOTS OF SHADE"); // "Great spot! Lots of shade"
@@ -530,7 +528,7 @@ Lay the changes over each place of your release with `withRecentChanges(place, c
 **Where a value came from.** Each place's `fact_sources` names the source of each value: `osm`, `feedback`, `contributed`, `owner`, `community_report`, `rule` or `overture` (Overture Maps, filling a gap no other source fills). `FACT_SOURCES` lists them and `isFactSource` checks one, so an app can label a value, for example "From Overture Maps", and treat a source it does not know as unknown.
 
 ```ts
-import { withRecentChanges, type RecentList } from "@opencampingdb/feedback";
+import { withRecentChanges, type RecentList } from "@opencampingdb/ocdb-js/feedback";
 
 const recent = (await (await fetch(`${endpoint}/v1/places/recent?bbox=${bbox}`)).json()) as RecentList;
 const shown = places.map((p) => withRecentChanges(p, recent.changes ?? [], dataVersion));
@@ -544,7 +542,7 @@ To ask travellers, take the place as you show it (with `withRecentChanges` laid 
 - **No** sends a `doubt` about the fact. While a report of a value waits for a second source, a doubt about that fact from another source counts against the report, not against the place's value: the intake answers it `held` (`waiting_value`), one such doubt sends the report to the AI reviewer at the next apply run, without waiting 7 days, and doubts from two sources on different client networks refuse it there, so the value leaves the list. They never count towards taking the place's own value down. A doubt about a fact with no waiting report works as before.
 
 ```ts
-import { unconfirmedValuesFor, withRecentChanges, type RecentList } from "@opencampingdb/feedback";
+import { unconfirmedValuesFor, withRecentChanges, type RecentList } from "@opencampingdb/ocdb-js/feedback";
 
 const shown = withRecentChanges(place, recent.changes ?? [], dataVersion);
 for (const waiting of unconfirmedValuesFor(shown, recent.unconfirmed_values ?? [])) {
@@ -563,7 +561,7 @@ Ask a traveller once for each entry, and not about a value their own install rep
 Every item the intake accepts gets a progress record, from received to in the data. Ask with `feedback.progress(ids)`, by the id the intake answered when the item was sent: `outcome.id` in `onAnswered`, or `id` in a `sent` result. Keep that id with your own record of the contribution, and ask on launch and when the app shows the traveller their contributions.
 
 ```ts
-import { progressInRelease } from "@opencampingdb/feedback";
+import { progressInRelease } from "@opencampingdb/ocdb-js/feedback";
 
 const progress = await feedback.progress(mine.map((c) => c.feedbackId)); // one answer per id, in the same order
 for (const p of progress) {
@@ -619,7 +617,7 @@ A review is 1 to 5 whole stars, `text` of up to 2,000 characters (it may be empt
 **Reporting a review.** Every published review has a stable `id`. Give each review a Report action:
 
 ```ts
-import { REVIEW_REPORT_REASONS } from "@opencampingdb/feedback";
+import { REVIEW_REPORT_REASONS } from "@opencampingdb/ocdb-js/feedback";
 // spam_ad, offensive, off_topic, fake, personal_details
 
 await feedback.reportReview({ place, review: "rev_01JCXK3M8Q4R5S6T7V8W9X0YZA", reason: "offensive", contributor, consent: true });
@@ -675,7 +673,7 @@ An app key with `requires_attestation` takes feedback (everything but owner requ
 
 ```ts
 import { Platform } from "react-native";
-import { createFeedbackClient } from "@opencampingdb/feedback";
+import { createFeedbackClient } from "@opencampingdb/ocdb-js/feedback";
 
 export const feedback = createFeedbackClient({
   // ...the options from section 3
@@ -704,7 +702,7 @@ When your app sends no `contributor`, an attested iOS install gets one from its 
 A website cannot attest, so its app key sets `requires_human_check` with a Cloudflare Turnstile widget made for the site ([self-hosting.md](self-hosting.md)). The SDK runs in the browser with `localStorage` as its storage, and calls your `humanCheck` function each time it sends, with the exact body and its SHA-256 (lower case hex). Return a fresh Turnstile token made with that SHA-256 as its `cData`. The SDK sends it in `x-human-check`, and the intake checks with Turnstile that the token is good, was served on one of the key's hostnames, and was made for this body. Each token works once, so make a new one on every call. With an invisible widget:
 
 ```ts
-import { createFeedbackClient } from "@opencampingdb/feedback";
+import { createFeedbackClient } from "@opencampingdb/ocdb-js/feedback";
 
 export const feedback = createFeedbackClient({
   // ...the options from section 3, with a storage adapter over localStorage
@@ -750,7 +748,7 @@ const sub = AppState.addEventListener("change", (state) => {
 A new place's id arrives only to the send that carried it: the `report()` call when it went at once, or a later flush when it was queued. To hear every answer either way, give each submission a `ref` of your own (1 to 100 characters, `MAX_REF_LENGTH`, such as your record's id) and pass `onAnswered` when you create the client. The client keeps `ref` with the queued item and never sends it. `onAnswered({ ref, type, outcome })` is called once for each queued item when it is settled, whether by the call that submitted it or by a later flush, after the queue is saved. Errors it throws are caught and never stop the queue.
 
 ```ts
-import { createFeedbackClient, newPlaceId, type Answer } from "@opencampingdb/feedback";
+import { createFeedbackClient, newPlaceId, type Answer } from "@opencampingdb/ocdb-js/feedback";
 
 export const feedback = createFeedbackClient({
   // ...the options from section 3
@@ -873,7 +871,7 @@ Wherever Open Camping DB data appears, show `ATTRIBUTION`:
 
 ```tsx
 import { Text } from "react-native";
-import { ATTRIBUTION } from "@opencampingdb/feedback";
+import { ATTRIBUTION } from "@opencampingdb/ocdb-js/feedback";
 
 export const Attribution = () => <Text style={{ fontSize: 11, opacity: 0.7 }}>{ATTRIBUTION}</Text>;
 ```
@@ -887,7 +885,7 @@ Each Open Camping DB release comes as an SQLite database, `ocdb.sqlite.gz`, with
 `createReleaseUpdater` keeps the app's copy of the database at the newest release. The app gives it an adapter over its own SQLite library, four calls and an optional fifth:
 
 ```ts
-import { createReleaseUpdater } from "@opencampingdb/feedback";
+import { createReleaseUpdater } from "@opencampingdb/ocdb-js/feedback";
 
 interface ReleaseDatabaseAdapter {
   currentDataVersion(): Promise<string | null>; // release.data_version, or null with no database
@@ -1003,7 +1001,7 @@ import { Directory, File, FileMode } from "expo-file-system";
 import Storage from "expo-sqlite/kv-store";
 import { defaultDatabaseDirectory, deleteDatabaseAsync, openDatabaseAsync, type SQLiteDatabase } from "expo-sqlite";
 import { gunzipSync } from "fflate";
-import { createReleaseUpdater, type ReleaseDatabaseAdapter, type ReleaseFetchLike } from "@opencampingdb/feedback";
+import { createReleaseUpdater, type ReleaseDatabaseAdapter, type ReleaseFetchLike } from "@opencampingdb/ocdb-js/feedback";
 
 const CURRENT = "example-app.release-file";
 const TRAVELLER_TABLES = `...`; // the CREATE TABLE statements above
@@ -1234,6 +1232,7 @@ const feedback = createFeedbackClient({
 
 What an app moving to 0.46.0 needs to know. A minor version (0.37.0) adds a call, option, field or type, and before 1.0.0 may also break something, as noted here. A patch version (0.28.1) is a fix.
 
+- **0.48.2.** The last planned version of `@opencampingdb/feedback`: the package is now the `feedback` half of `@opencampingdb/ocdb-js` ([Moving from the two packages](https://github.com/opencampingdb/ocdb-js/blob/main/docs/moving.md)). `ATTRIBUTION` is the full line the data asks for, with the credit for G-NAF and Geoscape's suburb boundaries. Check that it fits where your app shows it.
 - **0.48.1.** Fixes:
   - `photo()` throws `FeedbackValidationError` for a JPEG that can't be read to its end, as what is left in it can still say where it was taken and a photo service refuses it. The files of a photo of a new place are checked when it is sent, not once the place has its id.
   - A photo whose place `resolveNewPlace` can't look up, because it throws, waits for the next flush without holding up the others. Before, the flush stopped there and rejected.
