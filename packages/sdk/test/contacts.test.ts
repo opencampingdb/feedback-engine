@@ -69,6 +69,11 @@ describe("contactProblem", () => {
     for (const host of LINK_SHORTENERS) expect(contactProblem("website", `https://${host}/abc123`)).toBe("must not be a link shortener");
     expect(contactProblem("website", "https://www.bit.ly/abc")).toBe("must not be a link shortener");
     expect(contactProblem("facebook", "https://t.co/abc")).toBe("must not be a link shortener");
+  });
+
+  it("reads a host with a final dot as the same host", () => {
+    expect(contactProblem("website", "https://bit.ly./abc")).toBe("must not be a link shortener");
+    expect(contactProblem("facebook", "https://www.facebook.com./camp")).toBeNull();
     expect(contactProblem("website", "https://notbit.ly/abc")).toBeNull();
   });
 

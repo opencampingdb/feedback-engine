@@ -167,6 +167,18 @@ describe("photo uploads", () => {
     });
   });
 
+  it("refuses a damaged photo, whose metadata can't all be removed, also when its place has no id yet", async () => {
+    const damaged = new Uint8Array([0xff, 0xd8, ...FRAME, 1, 0xff, 0xdb, 0xff, 0xf0, 1]);
+    const { c, uploads } = photoClient({ resolveNewPlace: async () => ({ status: "waiting" }), loadPhoto: async () => null });
+    for (const place of [PLACE, { newPlace: "np1" }]) {
+      const photo = { place, key: "k1", contributor: CONTRIBUTOR, consent: true };
+      await expect(c.photo({ ...photo, full: damaged, thumb: jpeg(2) })).rejects.toThrow("full is damaged: decode it and encode it again");
+      await expect(c.photo({ ...photo, full: jpeg(1), thumb: damaged })).rejects.toThrow("thumb is damaged: decode it and encode it again");
+    }
+    expect(uploads).toEqual([]);
+    expect((await c.queuedRefs()).waitingPhotoKeys).toEqual([]);
+  });
+
   it("onPhotoSettled is called once for a waiting photo when two flushes overlap", async () => {
     let place: string | undefined;
     const { c, settled, uploads } = photoClient({

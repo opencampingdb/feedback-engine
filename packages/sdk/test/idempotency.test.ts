@@ -111,7 +111,7 @@ describe("idempotency keys", () => {
 
     const jpeg = (fill: number) => {
       const bytes = new Uint8Array(40).fill(fill);
-      bytes.set([0xff, 0xd8, 0xff, 0xe0]);
+      bytes.set([0xff, 0xd8, 0xff, 0xda, 0, 2]);
       return bytes;
     };
     const send = (fill: number) => photos.photo({ place: PLACE, contributor: CONTRIBUTOR, consent: true, full: jpeg(fill), thumb: jpeg(fill) });

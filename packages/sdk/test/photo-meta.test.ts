@@ -29,7 +29,7 @@ function memoryStorage(): StorageAdapter {
 
 const jpeg = (size: number, fill = 1) => {
   const bytes = new Uint8Array(size).fill(fill);
-  bytes.set([0xff, 0xd8, 0xff, 0xe0]);
+  bytes.set([0xff, 0xd8, 0xff, 0xda, 0, 2]);
   return bytes;
 };
 

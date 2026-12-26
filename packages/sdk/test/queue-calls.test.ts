@@ -241,7 +241,7 @@ describe("queueSummary()", () => {
 
 const PHOTO = "pho_01JBXK3M8Q4R5S6T7V8W9X0YZA";
 const CONTRIBUTOR = "acct_abc123def456ghi";
-const jpeg = (n: number) => new Uint8Array([0xff, 0xd8, 0xff, ...Array(n).fill(0)]);
+const jpeg = (n: number) => new Uint8Array([0xff, 0xd8, 0xff, 0xda, 0, 2, ...Array(n).fill(0)]);
 
 function photoSetup(store = countingStorage(), intake = fakeIntake(), extra: Partial<PhotoClientOptions> = {}) {
   const client = createPhotoClient({

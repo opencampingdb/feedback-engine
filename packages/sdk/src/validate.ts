@@ -1241,7 +1241,8 @@ export function contactProblem(fact: ContactFactName, value: unknown): string | 
   if (!FACTS[fact](value)) return `not a valid value for ${fact}`;
   if (fact === "phone" || fact === "phone_2" || fact === "email") return null;
   if (!isPublicHttpsUrl(value)) return "must be an https address on a public website";
-  const host = new URL(value).hostname.toLowerCase();
+  // A final dot names the same host.
+  const host = new URL(value).hostname.toLowerCase().replace(/\.$/, "");
   if (LINK_SHORTENERS.some((s) => onHost(host, s))) return "must not be a link shortener";
   if (fact === "website") return null;
   const hosts = SOCIAL_HOSTS[fact];
