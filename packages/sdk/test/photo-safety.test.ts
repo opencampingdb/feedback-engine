@@ -69,6 +69,25 @@ describe("stripJpegMetadata", () => {
     expect(stripJpegMetadata(jpeg(1, JFIF, IPTC, COMMENT, ICC, MPF))).toEqual(jpeg(1, JFIF, ICC));
   });
 
+  it("removes every other application segment a decoder does not need", () => {
+    const others = [
+      segment(0xe0, [...ascii("JFXX"), 0, 0x10, 9]), // a thumbnail
+      segment(0xe0, [...ascii("JFIF"), 0, 1, 1, 0, 0, 1, 0, 1, 1, 1, 7, 7, 7]), // a JFIF header with a thumbnail in it
+      segment(0xe2, [...ascii("FPXR"), 0, 9]),
+      segment(0xe3, [...ascii("Meta"), 0, 9]),
+      segment(0xeb, [...ascii("JP"), 0, 1, 9]), // C2PA content credentials
+      segment(0xec, ascii("Ducky")),
+      segment(0xee, ascii("other")),
+      segment(0xef, []),
+    ];
+    const adobe = segment(0xee, [...ascii("Adobe"), 0, 100, 0, 0, 0, 0, 1]);
+    for (const other of others) {
+      const file = jpeg(1, JFIF, other, ICC, adobe);
+      expect(jpegMetadata(file)).toEqual(["other"]);
+      expect(stripJpegMetadata(file)).toEqual(jpeg(1, JFIF, ICC, adobe));
+    }
+  });
+
   it("keeps stuffed bytes and restart markers in the image data", () => {
     const data = [0x12, 0xff, 0x00, 0x34, 0xff, 0xd0, 0x56, 0xff, 0xff, 0xd7, 0x78];
     const bytes = new Uint8Array([...jpeg(1, EXIF).slice(0, -2), ...data, 0xff, 0xd9]);

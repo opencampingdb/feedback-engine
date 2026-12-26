@@ -157,8 +157,9 @@ describe("timeoutMs", () => {
     const { c } = client(fetch, { timeoutMs: 50 });
     void c.report(closed);
     await settle();
-    const answer = await Promise.race([c.pending(), new Promise((resolve) => setTimeout(() => resolve("blocked"), 300))]);
-    expect(answer).toBe(1);
+    // A flush waits for the one before it, so for the request that never answers.
+    const answer = await Promise.race([c.flush(), new Promise((resolve) => setTimeout(() => resolve("blocked"), 300))]);
+    expect(answer).toEqual({ sent: 0, dropped: 0, remaining: 1 });
     expect(calls[0]!.signal?.aborted).toBe(true);
   });
 
