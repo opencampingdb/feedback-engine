@@ -404,6 +404,16 @@ describe("photo rules", () => {
     ]);
     expect(out.edits).toContainEqual({ kind: "photo_erasure", contributor: ctr("sam"), feedback: e.id });
   });
+
+  it("takes a photo sent after an erasure, in the same second or later in the same run", () => {
+    const e = erasure("sam");
+    const next = upload("sam", 7);
+    const later = { ...upload("sam", 8), received: "2026-11-02T11:00:00Z" } as StoredFeedback;
+    const out = rules([later, next, e], { photos: [photoLine(1, "sam")] });
+    expect(out.outcome(e)).toBe("applied");
+    expect([next, later].map((i) => out.outcome(i))).not.toContain("refused");
+    expect(out.removedPhotos.map((r) => r.photo)).toEqual([photoLine(1, "sam").id]);
+  });
 });
 
 describe("photo run", () => {

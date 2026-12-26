@@ -25,6 +25,7 @@ import {
   IDEMPOTENCY_HEADER,
   MAX_PHOTO_BYTES,
   MAX_THUMB_BYTES,
+  isContributor,
   isIdempotencyKey,
   isPhotoId,
   isPlaceId,
@@ -55,6 +56,8 @@ export type PhotoFetchLike = (input: string, init: {
   method: string;
   headers: Record<string, string>;
   body: Uint8Array;
+  /** Aborted when the upload runs past 30 minutes. A fetch that ignores it is still given up on. */
+  signal?: AbortSignal;
 }) => ReturnType<FetchLike>;
 
 export interface FeedbackClientOptions {
@@ -568,7 +571,10 @@ export interface PhotoErasureInput {
  * What a photo upload came to. Photos are never queued, because the files are
  * too big for the queue's storage: on `offline` the app keeps the files and
  * calls `photo` again later. `error` is the intake's reason on a refusal, such
- * as `rate_limited`, `attestation_invalid` or `not_jpeg`.
+ * as `rate_limited`, `attestation_invalid` or `not_jpeg`, or, with
+ * `httpStatus` 0, `erased`: `erasePhotos` was called for its contributor
+ * before it went. It is `offline` too while an earlier request to erase the
+ * contributor's photos has not been sent, as it would be erased with them.
  */
 export type PhotoResult =
   | { status: "sent"; id: string }
@@ -591,8 +597,9 @@ export type NewPlaceStatus = { status: "waiting" } | { status: "sent"; place: st
  * What became of a photo that waited for a new place's id. `sent` carries the
  * photo id. `dropped` says why: `new_place_dropped` (the new place was dropped
  * or refused), `photo_missing` (`loadPhoto` gave null), `rejected` (the photo
- * service refused it, with `httpStatus` and `error`) or `expired` (it waited
- * longer than `maxQueueAgeMs`). Either way the app can delete its files.
+ * service refused it, with `httpStatus` and `error`), `expired` (it waited
+ * longer than `maxQueueAgeMs`) or `erased` (`erasePhotos` was called for its
+ * contributor before it went). Either way the app can delete its files.
  */
 export interface PhotoSettled {
   key: string;
@@ -600,7 +607,7 @@ export interface PhotoSettled {
   newPlace: string;
   outcome:
     | { status: "sent"; id: string; place: string }
-    | { status: "dropped"; reason: "new_place_dropped" | "photo_missing" | "rejected" | "expired"; httpStatus?: number; error?: string };
+    | { status: "dropped"; reason: "new_place_dropped" | "photo_missing" | "rejected" | "expired" | "erased"; httpStatus?: number; error?: string };
 }
 
 /**
@@ -836,7 +843,10 @@ export interface PhotoClient {
   removePhoto(input: PhotoRemovalInput): Promise<SubmitResult>;
   /**
    * Asks for every photo from the contributor to be removed. Call it before
-   * deleting the account. Queued and retried, like feedback.
+   * deleting the account. Queued and retried, like feedback. Their photos
+   * still waiting for a new place are never sent: `onPhotoSettled` hears of
+   * each as `erased`. While one of their photos is uploading, the request is
+   * saved and goes once that is over: the answer is then `queued`.
    */
   erasePhotos(input: PhotoErasureInput): Promise<SubmitResult>;
   /** Sends queued reports and erasures that are due, as the feedback client's `flush` does. Call when the app comes to the foreground. */
@@ -1197,6 +1207,19 @@ export function backoffDelay(attempts: number, random: () => number = Math.rando
   return Math.round(ceiling * (0.5 + random() * 0.5));
 }
 
+/** For a photo that goes no further, such as when the signal is gone: an upload holds back a request to erase. */
+const LONGEST_UPLOAD_MS = 30 * 60_000;
+
+/** The answer for a photo whose contributor asked for their photos to be erased before it went. */
+const ERASED: PhotoResult = { status: "rejected", httpStatus: 0, error: "erased" };
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The request that takes back each kind of contribution. */
+const TAKEN_BACK_BY: Partial<Record<FeedbackSubmission["type"], FeedbackSubmission["type"]>> = { review: "review_erasure", photo_vote: "photo_erasure" };
+
+const contributorOf = (item: QueueItem) => (item.body as { contributor?: string }).contributor;
+
 function createClient(
   options: PhotoClientOptions,
 ): FeedbackClient & Omit<PhotoClient, "progress" | "queuedRefs"> & { photoProgress: PhotoClient["progress"]; photoQueuedRefs: PhotoClient["queuedRefs"] } {
@@ -1223,15 +1246,15 @@ function createClient(
   const passUrl = `${photoUrl}/pass`;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   if (!(timeoutMs > 0)) throw new Error("timeoutMs must be above 0");
-  /** Runs `work`, aborting it and rejecting with RequestTimeoutError past `timeoutMs`, whether or not it heeds the signal. */
-  function withTimeout<T>(work: (signal?: AbortSignal) => Promise<T>): Promise<T> {
+  /** Runs `work`, aborting it and rejecting with RequestTimeoutError past `limit`, whether or not it heeds the signal. */
+  function withTimeout<T>(work: (signal?: AbortSignal) => Promise<T>, limit = timeoutMs): Promise<T> {
     const controller = typeof AbortController === "function" ? new AbortController() : undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         controller?.abort();
         reject(new RequestTimeoutError());
-      }, timeoutMs);
+      }, limit);
     });
     return Promise.race([work(controller?.signal), late]).finally(() => clearTimeout(timer));
   }
@@ -1241,7 +1264,7 @@ function createClient(
   const doFetchPhoto: PhotoFetchLike =
     options.fetchPhoto ?? ((input, init) => (globalThis.fetch as unknown as PhotoFetchLike)(input, init));
   const randomUUID = options.randomUUID ?? defaultRandomUUID;
-  if (options.deviceId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(options.deviceId)) {
+  if (options.deviceId !== undefined && !UUID.test(options.deviceId)) {
     throw new Error("deviceId must be a UUID");
   }
   const now = options.now ?? Date.now;
@@ -1296,7 +1319,8 @@ function createClient(
   async function device(): Promise<string> {
     if (deviceId) return deviceId;
     const existing = await storage.getItem(deviceKey);
-    if (existing) {
+    // The intake refuses everything from an id that is not a UUID, so a damaged one is made again.
+    if (existing && UUID.test(existing)) {
       deviceId = existing;
       return existing;
     }
@@ -1318,7 +1342,8 @@ function createClient(
     let changed = false;
     try {
       const parsed: unknown = JSON.parse(raw);
-      if (Array.isArray(parsed)) queue = parsed as QueueItem[];
+      // An item with no type is not one a client saved, and nothing could be done with it.
+      if (Array.isArray(parsed)) queue = (parsed as (QueueItem | null)[]).filter((item): item is QueueItem => typeof item?.body?.type === "string");
     } catch {
       // Unreadable: kept aside below.
     }
@@ -1552,7 +1577,12 @@ function createClient(
    * Sends the due items, in queue order, in batches of up to maxBatchSize.
    * An item waiting for a new place's id joins a batch once the id is known,
    * which can be from an earlier batch of the same flush. The flush stops
-   * after the first answer that keeps an item to try again.
+   * after the first answer that keeps an item to try again. What is sent
+   * about a place stays in order: an earlier item goes along with a later
+   * one that is due, and a later one waits with an earlier one that is not.
+   * What a contributor sent after a request to erase waits for a flush after
+   * the one that sends the request, as the intake erases what it receives in
+   * the same second.
    */
   async function flushNow(flushOptions: FlushOptions = {}): Promise<FlushResult> {
     try {
@@ -1560,6 +1590,32 @@ function createClient(
     } finally {
       await tellRefusals();
       await tellAnswers();
+    }
+  }
+
+  /** The place an item is about, once that has an id. */
+  function placeOf(item: QueueItem, known: ReadonlyMap<string, NewPlaceRecord>): string | undefined {
+    if (item.waitsFor !== undefined) return known.get(item.waitsFor)?.place;
+    const place = (item.body as { place?: unknown }).place;
+    return typeof place === "string" ? place : undefined;
+  }
+
+  // How many uploads are under way for each contributor. A request to erase their photos waits for them.
+  const uploads = new Map<string, number>();
+  let erasureHeld = false;
+  /** Runs an upload. A request to erase the contributor's photos that was held back for it goes once it is over. */
+  async function uploading<T>(contributor: string, work: () => Promise<T>): Promise<T> {
+    uploads.set(contributor, (uploads.get(contributor) ?? 0) + 1);
+    try {
+      return await work();
+    } finally {
+      const left = uploads.get(contributor)! - 1;
+      if (left > 0) uploads.set(contributor, left);
+      else uploads.delete(contributor);
+      if (erasureHeld && left === 0) {
+        erasureHeld = false;
+        void flushNow().catch(() => undefined);
+      }
     }
   }
 
@@ -1571,6 +1627,8 @@ function createClient(
     // By key, as other calls replace the queue while a request is under way.
     const done = new Set<string>();
     const tried = new Set<string>();
+    // The requests to erase this flush has met, as `<type> <contributor>`.
+    const erasing = new Set<string>();
     let sent = 0;
     let dropped = 0;
     let stopped = false;
@@ -1583,7 +1641,19 @@ function createClient(
           const known = await readNewPlaces();
           if (tried.size === 0 && done.size === 0) mendTimes(queue, t);
           const found: QueueItem[] = [];
-          for (const item of queue) {
+          const dueAt = (item: QueueItem) => (ignoreBackoff ? (item.intakeWaitUntil ?? 0) : item.nextAttemptAt);
+          // The last item due by its own time, for each place.
+          const lastDue = new Map<string, number>();
+          queue.forEach((item, i) => {
+            const place = placeOf(item, known);
+            if (place !== undefined && dueAt(item) <= t) lastDue.set(place, i);
+          });
+          // The places with an item that must wait: those after it wait too, or an older report would follow its correction.
+          const held = new Set<string>();
+          for (const [i, item] of queue.entries()) {
+            const contributor = contributorOf(item);
+            const takenBackBy = TAKEN_BACK_BY[item.body.type];
+            if (item.body.type === "review_erasure" || item.body.type === "photo_erasure") erasing.add(`${item.body.type} ${contributor}`);
             if (done.has(item.localId) || tried.has(item.localId)) continue;
             const drop = (outcome: Outcome) => {
               outcomes.set(item.localId, outcome);
@@ -1592,6 +1662,21 @@ function createClient(
             };
             if (t - item.queuedAt > maxQueueAgeMs) {
               drop({ kind: "dropped", httpStatus: 0 });
+              continue;
+            }
+            if (takenBackBy && contributor !== undefined && queue.some((later, j) => j > i && later.body.type === takenBackBy && contributorOf(later) === contributor)) {
+              // Sent after the request to erase them, it would be a new review or vote.
+              drop({ kind: "dropped", httpStatus: 0 });
+              continue;
+            }
+            if (takenBackBy && erasing.has(`${takenBackBy} ${contributor}`)) {
+              const place = placeOf(item, known);
+              if (place !== undefined) held.add(place);
+              continue;
+            }
+            if (item.body.type === "photo_erasure" && contributor !== undefined && uploads.has(contributor)) {
+              // A photo on its way would arrive after the request, and stay. The end of the upload sends it.
+              erasureHeld = true;
               continue;
             }
             if (item.waitsFor !== undefined) {
@@ -1606,8 +1691,14 @@ function createClient(
               delete item.waitsFor;
             }
             if (item.intakeWaitUntil !== undefined && item.intakeWaitUntil <= t) delete item.intakeWaitUntil;
-            const dueAt = ignoreBackoff ? (item.intakeWaitUntil ?? 0) : item.nextAttemptAt;
-            if (stopped || dueAt > t || found.length >= maxBatchSize) continue;
+            const place = placeOf(item, known);
+            // One held back by the client's own backoff goes with a later one about its place, and before it.
+            const goesAlong = item.intakeWaitUntil === undefined && place !== undefined && (lastDue.get(place) ?? -1) > i;
+            if ((!goesAlong && dueAt(item) > t) || (place !== undefined && held.has(place))) {
+              if (place !== undefined) held.add(place);
+              continue;
+            }
+            if (stopped || found.length >= maxBatchSize) continue;
             found.push(item);
           }
           for (const item of found) sending.add(item.localId);
@@ -1641,6 +1732,16 @@ function createClient(
               item.intakeWaitUntil = item.nextAttemptAt;
             }
           }
+          // Later ones about a kept one's place wait with it. One due sooner would take it along, and one that always fails would then stop every flush.
+          const known = await readNewPlaces();
+          const isKept = (item: QueueItem) => results.get(item.localId)?.result === "stop";
+          queue.forEach((item, i) => {
+            const place = isKept(item) ? placeOf(item, known) : undefined;
+            if (place === undefined) return;
+            for (const later of queue.slice(i + 1)) {
+              if (!isKept(later) && placeOf(later, known) === place) later.nextAttemptAt = Math.max(later.nextAttemptAt, item.nextAttemptAt);
+            }
+          });
           for (const key of results.keys()) if (!done.has(key)) sending.delete(key);
           // Settled items leave the queue now, so a call made before the flush ends neither counts nor saves them.
           cachedQueue = queue.filter((item) => !done.has(item.localId));
@@ -1750,8 +1851,10 @@ function createClient(
    * them in one flush. Nothing is queued when any call is refused. Resolves
    * with each call's result, in order. With `wait: false`, each is `queued`
    * as soon as it is saved, and the flush runs without being waited for.
+   * `alongside` runs once the calls are validated and before they are saved,
+   * with nothing else reading or saving meanwhile.
    */
-  async function submitAll(calls: readonly Call[], type: FeedbackSubmission["type"], wait: boolean): Promise<SubmitResult[]> {
+  async function submitAll(calls: readonly Call[], type: FeedbackSubmission["type"], wait: boolean, alongside?: () => Promise<void>): Promise<SubmitResult[]> {
     for (const call of calls) checkCall(call);
     if (calls.length === 0) return [];
     const ids = await serial(async () => {
@@ -1760,6 +1863,7 @@ function createClient(
       const deviceId = await device();
       const items: QueueItem[] = [];
       for (const call of calls) items.push(await prepareItem(queue, call, type, deviceId));
+      await alongside?.();
       queue.push(...items);
       // Past the limit the oldest item goes, but never an erasure: when only erasures are left, they all stay.
       // Items being sent are not counted, as they are on their way out.
@@ -1802,8 +1906,9 @@ function createClient(
     { ref, ...input }: { consent: boolean; ref?: string | undefined } & Record<string, unknown>,
     type: FeedbackSubmission["type"],
     submitOptions?: SubmitOptions,
+    alongside?: () => Promise<void>,
   ): Promise<SubmitResult> {
-    const [result] = await submitAll([{ input, ref }], type, submitOptions?.wait !== false);
+    const [result] = await submitAll([{ input, ref }], type, submitOptions?.wait !== false, alongside);
     return result!;
   }
 
@@ -1894,7 +1999,8 @@ function createClient(
     let attestation: Record<string, string> = {};
     if (options.attest) {
       try {
-        attestation = await options.attest({ body: text, bodySha256: sha256Hex(text) });
+        const attest = options.attest;
+        attestation = await withTimeout(() => Promise.resolve(attest({ body: text, bodySha256: sha256Hex(text) })));
       } catch {
         return { status: "offline" };
       }
@@ -1902,9 +2008,10 @@ function createClient(
     const body = new Uint8Array(full.length + thumb.length);
     body.set(full);
     body.set(thumb, full.length);
-    let res: Awaited<ReturnType<FetchLike>>;
+    let status: number;
+    let answer: { id?: unknown; error?: unknown; minimum?: unknown } = {};
     try {
-      res = await doFetchPhoto(photoUrl, {
+      const init = {
         method: "POST",
         headers: {
           ...attestation,
@@ -1915,27 +2022,42 @@ function createClient(
           [IDEMPOTENCY_HEADER]: sha256Hex(`photo:${input.place}:${input.contributor}:${meta.device}:${meta.photo.full_sha256}:${meta.photo.thumb_sha256}`),
         },
         body,
-      });
+      };
+      status = await withTimeout(async (signal) => {
+        const res = await doFetchPhoto(photoUrl, signal ? { ...init, signal } : init);
+        try {
+          answer = ((await res.json()) ?? {}) as typeof answer;
+        } catch {
+          // Leave the answer empty.
+        }
+        return res.status;
+      }, LONGEST_UPLOAD_MS);
     } catch {
       return { status: "offline" };
     }
-    let answer: { id?: unknown; error?: unknown; minimum?: unknown } = {};
-    try {
-      answer = ((await res.json()) ?? {}) as typeof answer;
-    } catch {
-      // Leave the answer empty.
-    }
-    if (res.status >= 200 && res.status < 300) return { status: "sent", id: typeof answer.id === "string" ? answer.id : "" };
-    if (res.status === 403 && answer.error === "app_update_required") {
+    if (status >= 200 && status < 300) return { status: "sent", id: typeof answer.id === "string" ? answer.id : "" };
+    if (status === 403 && answer.error === "app_update_required") {
       return { status: "update_required", ...(typeof answer.minimum === "string" ? { minimum: answer.minimum } : {}) };
     }
-    const refused = attestationErrorIn(res.status, answer);
+    const refused = attestationErrorIn(status, answer);
     if (refused) refusals.push({ error: refused, answer });
-    return { status: "rejected", httpStatus: res.status, ...(typeof answer.error === "string" ? { error: answer.error } : {}) };
+    return { status: "rejected", httpStatus: status, ...(typeof answer.error === "string" ? { error: answer.error } : {}) };
   }
 
-  async function uploadPhoto(input: Omit<PhotoInput, "place" | "key"> & { place: string }): Promise<PhotoResult> {
-    const result = await photoAnswer(input);
+  /** How many times `erasePhotos` was called for each contributor, to tell whether it was while a photo was on its way. */
+  const erasures = new Map<string, number>();
+  const erasuresOf = (contributor: string) => erasures.get(contributor) ?? 0;
+  /** Whether a request to erase the contributor's photos is still queued. A photo sent before it would go with the others. */
+  const isErasureQueued = (contributor: string) =>
+    serial(async () => (await readQueue()).some((item) => item.body.type === "photo_erasure" && contributorOf(item) === contributor));
+
+  async function uploadPhoto(input: Omit<PhotoInput, "place" | "key"> & { place: string }, erasuresBefore: number): Promise<PhotoResult> {
+    if (await isErasureQueued(input.contributor)) {
+      await flushNow({ ignoreBackoff: true }).catch(() => undefined);
+      if (await isErasureQueued(input.contributor)) return { status: "offline" };
+    }
+    if (erasuresOf(input.contributor) !== erasuresBefore) return ERASED;
+    const result = await uploading(input.contributor, () => photoAnswer(input));
     await tellRefusals();
     return result;
   }
@@ -2006,10 +2128,14 @@ function createClient(
     caption?: string;
     taken?: string;
   }
+  /** Photos settled but still in the stored list, as the entry's text: a key alone can name another photo by now. */
+  const settledEntries = new Set<string>();
+  /** The photos still waiting. A list storage can't read rejects, so nothing is saved over it. */
   async function readWaitingPhotos(): Promise<WaitingPhoto[]> {
+    const stored = (await storage.getItem(waitingPhotosKey)) ?? "[]";
     try {
-      const parsed: unknown = JSON.parse((await storage.getItem(waitingPhotosKey)) ?? "[]");
-      return Array.isArray(parsed) ? (parsed as WaitingPhoto[]) : [];
+      const parsed: unknown = JSON.parse(stored);
+      return Array.isArray(parsed) ? (parsed as WaitingPhoto[]).filter((w) => !settledEntries.has(JSON.stringify(w))) : [];
     } catch {
       return [];
     }
@@ -2017,6 +2143,11 @@ function createClient(
   async function writeWaitingPhotos(list: WaitingPhoto[]): Promise<void> {
     if (list.length === 0) await storage.removeItem(waitingPhotosKey);
     else await storage.setItem(waitingPhotosKey, JSON.stringify(list));
+    settledEntries.clear();
+  }
+  async function isWaiting(photo: WaitingPhoto): Promise<boolean> {
+    const entry = JSON.stringify(photo);
+    return (await readWaitingPhotos()).some((w) => JSON.stringify(w) === entry);
   }
 
   async function settlePhoto(settled: PhotoSettled): Promise<void> {
@@ -2031,12 +2162,14 @@ function createClient(
   async function sendPhoto(input: PhotoInput): Promise<PhotoResult> {
     if (input.consent !== true) throw new ConsentRequiredError();
     const { place, key, ...rest } = input;
-    if (typeof place === "string") return uploadPhoto({ ...rest, place });
+    const erasuresBefore = erasuresOf(input.contributor);
+    if (typeof place === "string") return uploadPhoto({ ...rest, place }, erasuresBefore);
     const ref = (place as Partial<NewPlaceRef> | null)?.newPlace;
     const problems: string[] = [];
     if (typeof ref !== "string" || ref.length < 1 || ref.length > MAX_REF_LENGTH) problems.push(`place.newPlace must be the ref of a new_place report, 1 to ${MAX_REF_LENGTH} characters`);
     if (typeof key !== "string" || key.length < 1 || key.length > 200) problems.push("key must be the app's own key for the files, 1 to 200 characters, for a new place");
     if (typeof input.contributor !== "string" || input.contributor.length === 0) problems.push("contributor is required for photos");
+    else if (!isContributor(input.contributor)) problems.push("contributor must be 16 to 128 characters of letters, digits, _ and -");
     const focus = photoFocusOf(input.focus, problems);
     const caption = input.caption === undefined ? "" : tidyCaption(input.caption);
     const captionProblem = caption ? photoCaptionProblem(caption) : null;
@@ -2048,13 +2181,14 @@ function createClient(
       throw new Error("Photos of a new place need the photo client's resolveNewPlace and loadPhoto options");
     }
     const status = await options.resolveNewPlace(ref!);
-    if (status.status === "sent") return uploadPhoto({ ...rest, place: status.place });
+    if (status.status === "sent") return uploadPhoto({ ...rest, place: status.place }, erasuresBefore);
     if (status.status === "dropped") throw new FeedbackValidationError([`the new place ${ref} was dropped, so its photo can't be sent`]);
     if (status.status === "unknown") throw new FeedbackValidationError([`no new_place report with the ref ${ref} is queued or was sent`]);
     // Said now, while the app still has the picture, not once the place has its id.
     cleanPhotoFiles(input, problems);
     if (problems.length > 0) throw new FeedbackValidationError(problems);
-    await serial(async () => {
+    return serial(async () => {
+      if (erasuresOf(input.contributor) !== erasuresBefore) return ERASED;
       const list = await readWaitingPhotos();
       if (!list.some((w) => w.key === key)) list.push({
           key: key!,
@@ -2066,8 +2200,8 @@ function createClient(
           ...(input.taken !== undefined ? { taken: input.taken } : {}),
         });
       await writeWaitingPhotos(list);
+      return { status: "waiting" };
     });
-    return { status: "waiting" };
   }
 
   /**
@@ -2089,24 +2223,41 @@ function createClient(
       } finally {
         // Told once the run is over, so a hook may flush again.
         await tellRefusals();
-        for (let settled = settledPhotos.shift(); settled; settled = settledPhotos.shift()) await settlePhoto(settled);
+        await tellSettledPhotos();
       }
     })();
   }
   const settledPhotos: PhotoSettled[] = [];
+  async function tellSettledPhotos(): Promise<void> {
+    for (let settled = settledPhotos.shift(); settled; settled = settledPhotos.shift()) await settlePhoto(settled);
+  }
+
+  /** Takes the contributor's waiting photos off the list, so none is sent after the request to erase them. Runs inside `serial`. */
+  async function eraseWaitingPhotos(contributor: string): Promise<void> {
+    erasures.set(contributor, erasuresOf(contributor) + 1);
+    const list = await readWaitingPhotos();
+    const erased = list.filter((w) => w.contributor === contributor);
+    if (erased.length === 0) return;
+    await writeWaitingPhotos(list.filter((w) => w.contributor !== contributor));
+    for (const w of erased) settledPhotos.push({ key: w.key, newPlace: w.newPlace, outcome: { status: "dropped", reason: "erased" } });
+  }
 
   async function uploadWaitingPhotos(): Promise<void> {
     const list = await serial(readWaitingPhotos);
-    if (list.length === 0) return;
-    const settledKeys = new Set<string>();
+    if (list.length === 0 && settledEntries.size === 0) return;
     try {
       for (const w of list) {
-        const drop = (reason: "new_place_dropped" | "photo_missing" | "rejected" | "expired", extra: { httpStatus?: number; error?: string } = {}) => {
-          settledKeys.add(w.key);
-          settledPhotos.push({ key: w.key, newPlace: w.newPlace, outcome: { status: "dropped", reason, ...extra } });
-        };
+        const settleOnce = (outcome: PhotoSettled["outcome"]) =>
+          serial(async () => {
+            // One erased meanwhile has been told as such.
+            if (!(await isWaiting(w))) return;
+            settledPhotos.push({ key: w.key, newPlace: w.newPlace, outcome });
+            settledEntries.add(JSON.stringify(w));
+          });
+        const drop = (reason: "new_place_dropped" | "photo_missing" | "rejected" | "expired", extra: { httpStatus?: number; error?: string } = {}) =>
+          settleOnce({ status: "dropped", reason, ...extra });
         if (now() - w.queuedAt > maxQueueAgeMs) {
-          drop("expired");
+          await drop("expired");
           continue;
         }
         let status: NewPlaceStatus = { status: "waiting" };
@@ -2116,10 +2267,10 @@ function createClient(
           continue; // the app could not look the place up now; try again next flush
         }
         if (status.status === "dropped" || status.status === "unknown") {
-          drop("new_place_dropped");
+          await drop("new_place_dropped");
           continue;
         }
-        if (status.status !== "sent") continue;
+        if (status.status !== "sent" || (await isErasureQueued(w.contributor))) continue;
         let files: Awaited<ReturnType<NonNullable<PhotoClientOptions["loadPhoto"]>>> = null;
         try {
           files = options.loadPhoto ? await options.loadPhoto(w.key) : null;
@@ -2127,34 +2278,43 @@ function createClient(
           continue; // the app could not read its files now; try again next flush
         }
         if (!files) {
-          drop("photo_missing");
+          await drop("photo_missing");
           continue;
         }
-        let result: PhotoResult;
+        const { full, thumb } = files;
+        const { place } = status;
+        let result: PhotoResult | undefined;
         try {
-          result = await photoAnswer({ place: status.place, contributor: w.contributor, consent: true, full: files.full,
-            thumb: files.thumb,
-            ...(w.focus ? { focus: w.focus } : {}),
-            ...(w.caption ? { caption: w.caption } : {}),
-            ...(w.taken !== undefined ? { taken: w.taken } : {}),
+          result = await uploading(w.contributor, async () => {
+            // Asked once the upload counts as under way, so a request to erase it either takes it off first or follows it.
+            if (!(await serial(() => isWaiting(w)))) return undefined;
+            return photoAnswer({ place, contributor: w.contributor, consent: true, full, thumb,
+              ...(w.focus ? { focus: w.focus } : {}),
+              ...(w.caption ? { caption: w.caption } : {}),
+              ...(w.taken !== undefined ? { taken: w.taken } : {}),
+            });
           });
         } catch (error) {
           // Anything else, such as full storage, says nothing about the files.
           if (!(error instanceof FeedbackValidationError)) throw error;
-          drop("rejected", { httpStatus: 0, error: "invalid_files" });
+          await drop("rejected", { httpStatus: 0, error: "invalid_files" });
           continue;
         }
-        if (result.status === "sent") {
-          settledKeys.add(w.key);
-          settledPhotos.push({ key: w.key, newPlace: w.newPlace, outcome: { status: "sent", id: result.id, place: status.place } });
-        } else if (result.status === "rejected" && !(result.httpStatus === 429 || result.httpStatus >= 500 || result.httpStatus === 408 || result.error?.startsWith("attestation"))) {
-          drop("rejected", { httpStatus: result.httpStatus, ...(result.error ? { error: result.error } : {}) });
+        if (result?.status === "sent") {
+          await settleOnce({ status: "sent", id: result.id, place });
+        } else if (
+          result?.status === "rejected" &&
+          // A page that is not the service's own, such as a firewall's, has no error code and says nothing about the photo.
+          result.error !== undefined &&
+          !(result.httpStatus === 429 || result.httpStatus >= 500 || result.httpStatus === 408 || result.error.startsWith("attestation"))
+        ) {
+          await drop("rejected", { httpStatus: result.httpStatus, error: result.error });
         }
         // offline, rate limited, busy, a refused assertion or an app too old for photos: it stays for the next flush
       }
     } finally {
       // What is settled comes off the list even when a later photo throws, so the app is told of each once.
-      if (settledKeys.size > 0) await serial(async () => writeWaitingPhotos((await readWaitingPhotos()).filter((w) => !settledKeys.has(w.key))));
+      if (settledEntries.size > 0) await serial(async () => writeWaitingPhotos(await readWaitingPhotos()));
     }
   }
 
@@ -2172,7 +2332,8 @@ function createClient(
     let attestation: Record<string, string> = {};
     if (options.attest) {
       try {
-        attestation = await options.attest({ body, bodySha256: sha256Hex(body) });
+        const attest = options.attest;
+        attestation = await withTimeout(() => Promise.resolve(attest({ body, bodySha256: sha256Hex(body) })));
       } catch {
         return { status: "offline" };
       }
@@ -2338,8 +2499,19 @@ function createClient(
       submit({ place, photo_removal: { photo }, contributor, ...(contributorProof !== undefined ? { contributor_proof: contributorProof } : {}), consent, ref }, "photo_removal"),
     eraseReviews: ({ contributor, contributorProof, consent, ref }) =>
       submit({ place: null, contributor, ...(contributorProof !== undefined ? { contributor_proof: contributorProof } : {}), consent, ref }, "review_erasure"),
-    erasePhotos: ({ contributor, contributorProof, consent, ref }) =>
-      submit({ place: null, contributor, ...(contributorProof !== undefined ? { contributor_proof: contributorProof } : {}), consent, ref }, "photo_erasure"),
+    erasePhotos: async ({ contributor, contributorProof, consent, ref }) => {
+      try {
+        return await submit(
+          { place: null, contributor, ...(contributorProof !== undefined ? { contributor_proof: contributorProof } : {}), consent, ref },
+          "photo_erasure",
+          undefined,
+          () => eraseWaitingPhotos(contributor),
+        );
+      } finally {
+        // Also when the request could not be saved, as the photos are off the list by then.
+        await tellSettledPhotos();
+      }
+    },
     flush: async (flushOptions) => {
       const result = await flushNow(flushOptions);
       await flushWaitingPhotos();

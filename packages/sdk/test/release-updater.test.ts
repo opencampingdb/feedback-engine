@@ -296,13 +296,13 @@ describe("createReleaseUpdater: a layout the app can't read", () => {
 });
 
 describe("createReleaseUpdater: failures leave the release", () => {
-  it("throws away a changeset whose checksum is wrong, before applying any", async () => {
+  it("throws away a changeset whose checksum is wrong, before applying any, and takes the whole database", async () => {
     const served = await release(3, chain(0, 3));
     const { fetch } = fakeFetch(served, (url) => (url === served.manifest.changesets[2]!.url ? "corrupt" : undefined));
     const { adapter, state } = fakeDatabase({ dataVersion: v(0), layout: 1 });
     const updater = updaterFor(adapter, fetch);
 
-    expect(await updater.update()).toEqual({ status: "failed", dataVersion: v(0), reason: "checksum", cause: { name: "ChecksumMismatch", message: `${served.manifest.changesets[2]!.url} does not match the manifest's SHA-256` } });
+    expect(await updater.update()).toEqual({ status: "replaced", dataVersion: v(3), applyError: { name: "ChecksumMismatch", message: `${served.manifest.changesets[2]!.url} does not match the manifest's SHA-256` } });
     expect(state.applied).toEqual([]);
   });
 
@@ -594,6 +594,25 @@ describe("createReleaseUpdater: an apply that throws", () => {
     expect(await updaterFor(adapter, fetch, { storage }).update()).toMatchObject({ status: "failed", reason: "checksum", cause: { name: "WholeDatabaseHeld" } });
     expect(requests.slice(first)).toEqual([MANIFEST_URL]);
     expect(state.chains).toEqual([3]);
+  });
+
+  it("takes the whole database once more when it and a changeset were both damaged on their way", async () => {
+    const served = await release(3, chain(0, 3));
+    for (const mended of [true, false]) {
+      let bad = true;
+      const { fetch, requests } = fakeFetch(served, (url) => (bad && url !== MANIFEST_URL ? "corrupt" : undefined));
+      const { storage } = memoryStorage();
+      const { adapter } = fakeDatabase({ dataVersion: v(0), layout: 1 });
+      const update = () => updaterFor(adapter, fetch, { storage }).update();
+      expect(await update()).toMatchObject({ status: "failed", reason: "checksum", dataVersion: v(0) });
+      if (mended) bad = false;
+      expect(await update()).toMatchObject(mended ? { status: "replaced", dataVersion: v(3) } : { status: "failed", cause: { name: "ChecksumMismatch" } });
+      if (mended) continue;
+      // Damaged where it is published, it is not downloaded a third time.
+      const before = requests.length;
+      expect(await update()).toMatchObject({ status: "failed", reason: "checksum", cause: { name: "WholeDatabaseHeld" } });
+      expect(requests.slice(before)).toEqual([MANIFEST_URL]);
+    }
   });
 
   it("holds the whole database when a read and a replace fail by turns", async () => {
@@ -891,7 +910,13 @@ describe("createReleaseUpdater: gzip", () => {
       throw new Error("incorrect header check");
     };
 
-    expect(await updaterFor(adapter, fetch, { gunzip }).update()).toEqual({ status: "failed", dataVersion: v(0), reason: "gunzip", cause: { name: "Error", message: "incorrect header check" } });
+    expect(await updaterFor(adapter, fetch, { gunzip }).update()).toEqual({
+      status: "failed",
+      dataVersion: v(0),
+      reason: "gunzip",
+      cause: { name: "Error", message: "incorrect header check" },
+      applyError: { name: "Error", message: "incorrect header check" },
+    });
   });
 });
 
