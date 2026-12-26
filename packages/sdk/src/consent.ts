@@ -1,5 +1,5 @@
 /** Attribution any app that shows Open Camping DB data must display. */
-export const ATTRIBUTION = "© OpenStreetMap contributors, Open Camping DB";
+export const ATTRIBUTION = "© OpenStreetMap contributors, Open Camping DB. Addresses: G-NAF and suburb boundaries © Geoscape Australia";
 
 /** Short heading for the consent prompt. */
 export const CONSENT_TITLE = "Share with Open Camping DB";

@@ -6,6 +6,10 @@ When an app needs something Open Camping DB doesn't have, build it here as a gen
 
 The Neutral workflow fails when a file or commit message matches the organisation's list of terms.
 
+## The SDKs
+
+Apps use [ocdb-js](https://github.com/opencampingdb/ocdb-js), [ocdb-swift](https://github.com/opencampingdb/ocdb-swift) and [ocdb-kotlin](https://github.com/opencampingdb/ocdb-kotlin). New client work goes in ocdb-js (`src/feedback`) and the other two, not here. `packages/sdk` stays because the intake, the apply run, the photo server and the OSM notes import it, and is to be replaced by the published `@opencampingdb/ocdb-js`. Until then, a change to what a submission may hold goes in `packages/sdk/src` and in ocdb-js's `src/feedback` alike.
+
 ## SDK versions
 
 `@opencampingdb/feedback` (`packages/sdk`) takes a version on every change that reaches apps:
