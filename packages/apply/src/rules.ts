@@ -922,7 +922,8 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
       continue;
     }
     // A review or photo sent before the contributor's erasure is refused whichever run decides it,
-    // before it can be left waiting. The ids tell which came first within a second, as those of one batch do. A refused upload's files go on the removed list below.
+    // before it can be left waiting. The ids tell which came first within a second, as those of one batch do.
+    // A refused upload's files go on the removed list below.
     const erasure =
       item.contributor === undefined
         ? undefined
@@ -999,10 +1000,10 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
     newReviews.set(placeId, lines);
     record(placeId).rating = ratingOf(lines.filter((r) => isVisible(r, blocked)));
   }
-  // Erasures first, so one in this run takes out nothing sent after it. A photo sent before one was
-  // refused above (photosErasedUpTo).
+  // Erasures first, so a photo sent in the same run by an erased contributor is refused, one sent after
+  // the erasure too: an erasure takes out every photo of theirs, so a repeated run would list that one as removed.
   const erased = applyErasures(known.filter((i): i is ErasureItem => i.type === "photo_erasure"));
-  applyPhotos(known.filter((i): i is PhotoItem => i.type === "photo"));
+  applyPhotos(known.filter((i): i is PhotoItem => i.type === "photo"), erased);
   // After photos, so a photo accepted or held in this run can be removed in it too.
   applyPhotoRemovals(known.filter((i): i is RemovalItem => i.type === "photo_removal"));
   applyPhotoReports(known.filter((i): i is PhotoReportItem => i.type === "photo_report"));
@@ -1350,7 +1351,7 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
     }
   }
 
-  function applyPhotos(items: PhotoItem[]): void {
+  function applyPhotos(items: PhotoItem[], erased: ReadonlySet<string>): void {
     const trusted = new Set(
       (input.photos ?? []).filter((p) => p.hidden === undefined && !blocked.has(p.contributor)).map((p) => p.contributor),
     );
@@ -1359,6 +1360,10 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
     for (const item of items) {
       if (item.contributor === undefined) {
         decide(item, "refused", "photo has no contributor");
+        continue;
+      }
+      if (erased.has(item.contributor)) {
+        decide(item, "refused", "the contributor asked for their photos to be removed");
         continue;
       }
       const photoId = photoIdOf(item);

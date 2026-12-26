@@ -1584,9 +1584,10 @@ function createClient(
    * the one that sends the request, as the intake erases what it receives in
    * the same second.
    */
-  async function flushNow(flushOptions: FlushOptions = {}): Promise<FlushResult> {
+  /** `onlyErasureOf` sends that contributor's request to erase their photos and nothing else, so no other item is in its way. */
+  async function flushNow(flushOptions: FlushOptions = {}, onlyErasureOf?: string): Promise<FlushResult> {
     try {
-      return await oneFlush(() => flushQueue(flushOptions.ignoreBackoff === true));
+      return await oneFlush(() => flushQueue(flushOptions.ignoreBackoff === true, onlyErasureOf));
     } finally {
       await tellRefusals();
       await tellAnswers();
@@ -1622,7 +1623,7 @@ function createClient(
   /** The items a flush is sending or has settled, which a full queue does not drop. */
   const sending = new Set<string>();
 
-  async function flushQueue(ignoreBackoff: boolean): Promise<FlushResult> {
+  async function flushQueue(ignoreBackoff: boolean, onlyErasureOf?: string): Promise<FlushResult> {
     const t = now();
     // By key, as other calls replace the queue while a request is under way.
     const done = new Set<string>();
@@ -1669,6 +1670,7 @@ function createClient(
               drop({ kind: "dropped", httpStatus: 0 });
               continue;
             }
+            if (onlyErasureOf !== undefined && (item.body.type !== "photo_erasure" || contributor !== onlyErasureOf)) continue;
             if (takenBackBy && erasing.has(`${takenBackBy} ${contributor}`)) {
               const place = placeOf(item, known);
               if (place !== undefined) held.add(place);
@@ -2053,7 +2055,7 @@ function createClient(
 
   async function uploadPhoto(input: Omit<PhotoInput, "place" | "key"> & { place: string }, erasuresBefore: number): Promise<PhotoResult> {
     if (await isErasureQueued(input.contributor)) {
-      await flushNow({ ignoreBackoff: true }).catch(() => undefined);
+      await flushNow({ ignoreBackoff: true }, input.contributor).catch(() => undefined);
       if (await isErasureQueued(input.contributor)) return { status: "offline" };
     }
     if (erasuresOf(input.contributor) !== erasuresBefore) return ERASED;

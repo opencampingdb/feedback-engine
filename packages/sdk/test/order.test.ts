@@ -394,6 +394,25 @@ describe("photos of a new place", () => {
     expect(outcomes(settled)).toEqual(["sent"]);
   });
 
+  it("sends the request to erase past an item that always fails, and nothing else with it", async () => {
+    const { clock, service, photos } = setup();
+    const client = photos({ maxBatchSize: 1 });
+    const vote = (contributor: string) => client.votePhoto({ place: PLACE, photo: PHOTO, vote: "helpful", contributor, consent: true });
+    service.fails = "photo_vote helpful";
+    await vote(ANOTHER);
+    service.mode = "offline";
+    await vote(SOMEONE);
+    await client.erasePhotos({ contributor: SOMEONE, consent: true });
+    service.mode = "takes";
+    clock.now += HOUR;
+    const tries = service.tries;
+    expect(await client.photo({ place: PLACE, contributor: SOMEONE, consent: true, full: jpeg, thumb: jpeg })).toEqual({ status: "sent", id: PHOTO });
+    expect(service.arrived).toEqual(["photo_erasure", "photo"]);
+    expect(service.tries).toBe(tries);
+    // The vote from before the request is dropped by it, and the other stays.
+    expect(await client.pending()).toBe(1);
+  });
+
   it.each([{ status: "waiting" }, { status: "sent", place: PLACE }] as const)(
     "does not send one whose place was being looked up when the request to erase came ($status)",
     async (status) => {
