@@ -2651,6 +2651,16 @@ function rulesOnce(input: RulesInput, setAside: ReadonlyMap<string, string>): Ru
         note(id, `standing ${before} to ${standing}`, false, mine);
       }
 
+      // Someone other than its adder found it there: dated as for any other place, whatever its standing.
+      const seen = mine.filter(
+        (e): e is CheckItem => e.type === "check" && e.check.still_there && e.device !== origin.device && sourceOf(e) !== sourceOf(origin),
+      );
+      const listed = working.get(id);
+      if (seen.length > 0 && listed?.status === "open" && (standing === "shown" || standing === "confirmed")) {
+        listed.last_confirmed = nowIso;
+        note(id, "confirmed there by a traveller", true, seen);
+      }
+
       if (standing === "held" && (isPending || before !== "held")) held.push(caseFor("duplicate", isPending ? [origin] : mine));
       if (standing === "hidden" && (isPending || before !== "hidden")) {
         held.push(caseFor("hidden", isPending ? [origin, ...mine] : mine));

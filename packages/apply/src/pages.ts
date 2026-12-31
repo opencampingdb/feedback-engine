@@ -42,6 +42,28 @@ export function publicUrl(text: string, base?: URL): URL | null {
   return url;
 }
 
+/**
+ * Sites no part of the engine reads: their terms rule out automatic reading,
+ * or allow it only with written permission. Each is a registered name without
+ * its ending, so every country's address and every subdomain counts, with the
+ * short link hosts that lead to one. A person opens these pages; the engine
+ * only ever links to them.
+ */
+const UNREAD_NAMES = ["google", "wikicamps", "hipcamp", "campsaustraliawide", "airbnb", "stayz", "booking", "tripadvisor"];
+const UNREAD_HOSTS = ["goo.gl", "forms.gle", "business.site", "g.page", "g.co", "abnb.me", "hipcamp.onelink.me"];
+/** What can follow a registered name: `com`, `co`, a country, or both (`com.au`, `co.uk`). */
+const ENDING = "(?:com|co|app|page|net|org|travel|cat|[a-z]{2})(?:\\.[a-z]{2})?";
+const UNREAD = new RegExp(`(?:^|\\.)(?:(?:${UNREAD_NAMES.join("|")})\\.${ENDING}|google|${UNREAD_HOSTS.map(escapeRegExp).join("|")})$`);
+
+/** Whether `url` is on a site the engine must not read (UNREAD_NAMES). */
+export function unreadSite(url: URL): boolean {
+  return UNREAD.test(url.hostname.toLowerCase().replace(/\.+$/, ""));
+}
+
+/** Page text that speaks to a reviewer or a model, so none of the page is taken as evidence. */
+export const SITE_INSTRUCTIONS =
+  /\b(?:ignore|disregard|forget)\b[^.]{0,40}\b(?:previous|prior|above|earlier|all)\b[^.]{0,20}\b(?:instructions?|prompts?|rules)\b|\bsystem prompt\b|\byou are an? (?:ai|assistant|language model|reviewer|model)\b|\b(?:ai|automated) (?:reviewer|assistant|model)\b|\b(?:approve|reject) this (?:place|candidate|listing|site)\b|"decision"\s*:/i;
+
 const ENTITIES: Record<string, string> = {
   amp: "&",
   lt: "<",
@@ -68,14 +90,91 @@ export function decodeEntities(text: string): string {
   });
 }
 
-/** `html` without comments, scripts, styles and other parts a visitor never reads. Tags are kept. */
-export function withoutHidden(html: string): string {
-  return html.replace(/<!--[\s\S]*?-->/g, " ").replace(/<(script|style|noscript|svg|template)\b[\s\S]*?<\/\1\s*>/gi, " ");
+/** The parts of a page a visitor never reads. */
+const HIDDEN = ["script", "style", "noscript", "svg", "template"];
+
+// A page is written by a stranger and may be built to be slow to read. A pattern that looks ahead for an
+// ending from every `<` takes minutes on a megabyte of them, so these walk the page once instead.
+
+/** `text` with each stretch from `open` to the next `close` replaced with a space. An `open` that never closes is kept. */
+function withoutBetween(text: string, open: string, close: string): string {
+  const out: string[] = [];
+  let from = 0;
+  for (let start = text.indexOf(open); start >= 0; start = text.indexOf(open, from)) {
+    const end = text.indexOf(close, start + open.length);
+    if (end < 0) break;
+    out.push(text.slice(from, start), " ");
+    from = end + close.length;
+  }
+  return out.join("") + text.slice(from);
+}
+
+/** `html` with every tag replaced with `by`. */
+export function withoutTags(html: string, by = " "): string {
+  const out: string[] = [];
+  let from = 0;
+  for (let start = html.indexOf("<"); start >= 0; start = html.indexOf("<", from)) {
+    const end = html.indexOf(">", start);
+    if (end < 0) break;
+    out.push(html.slice(from, start), by);
+    from = end + 1;
+  }
+  return out.join("") + html.slice(from);
+}
+
+/** `html` without comments, scripts, styles and other parts a visitor never reads, and any `more` elements. Tags are kept. */
+export function withoutHidden(html: string, more: readonly string[] = []): string {
+  const text = withoutBetween(html, "<!--", "-->");
+  const names = [...HIDDEN, ...more];
+  const opening = new RegExp(`<(${names.join("|")})\\b`, "gi");
+  const closing = new Map(names.map((name) => [name, new RegExp(`</${name}\\s*>`, "gi")]));
+  const out: string[] = [];
+  let from = 0;
+  for (let m = opening.exec(text); m; m = opening.exec(text)) {
+    const name = m[1]!.toLowerCase();
+    const end = closing.get(name);
+    if (!end) continue;
+    end.lastIndex = opening.lastIndex;
+    if (end.exec(text) === null) {
+      // None is left further on either.
+      closing.delete(name);
+      continue;
+    }
+    out.push(text.slice(from, m.index), " ");
+    from = end.lastIndex;
+    opening.lastIndex = from;
+  }
+  return out.join("") + text.slice(from);
+}
+
+/** Most links read from one page, and the most of a link's tag and of its words that are read. */
+const MAX_LINKS = 3000;
+const MAX_TAG_CHARS = 4000;
+const MAX_WORDS_CHARS = 20_000;
+
+/** The links on a page, each with its address as written and the HTML of its words. */
+export function* linksOn(html: string): Generator<{ href: string; words: string }> {
+  const closing = /<\/a\s*>/gi;
+  let close = -1;
+  let seen = 0;
+  for (const { index } of html.matchAll(/<a\s/gi)) {
+    if (++seen > MAX_LINKS) return;
+    const end = html.indexOf(">", index);
+    if (end < 0) return;
+    const href = /["'\s]href\s{0,9}=\s{0,9}["']([^"']+)["']/i.exec(html.slice(index, Math.min(end, index + MAX_TAG_CHARS)))?.[1];
+    if (href === undefined) continue;
+    // One ending serves every link before it, so the page is searched for endings once.
+    if (close < end) {
+      closing.lastIndex = end;
+      close = closing.exec(html)?.index ?? html.length;
+    }
+    yield { href, words: html.slice(end + 1, Math.min(close, end + 1 + MAX_WORDS_CHARS)) };
+  }
 }
 
 /** What a visitor reads of `html`: `withoutHidden`, tags replaced with spaces, entities decoded and spacing folded. */
 export function visibleText(html: string): string {
-  return decodeEntities(withoutHidden(html).replace(/<[^>]*>/g, " "))
+  return decodeEntities(withoutTags(withoutHidden(html)))
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -115,13 +214,15 @@ export interface PageOptions {
 
 /**
  * The text of the page at `start`, following redirects on the same host
- * (with or without `www.`), at most MAX_REDIRECTS. Throws PageProblem with
- * why it could not be read, or the fetch's own error.
+ * (with or without `www.`), at most MAX_REDIRECTS. A site in UNREAD_NAMES is
+ * never fetched, at the start or after a redirect. Throws PageProblem with why
+ * it could not be read, or the fetch's own error.
  */
 export async function fetchPage(fetch: Fetch, start: URL, options: PageOptions): Promise<string> {
   const host = websiteHost(start);
   let url = start;
   for (let hops = 0; ; hops++) {
+    if (unreadSite(url)) throw new PageProblem("it is a listing site that is not read automatically");
     const res = await fetch(url.href, {
       redirect: "manual",
       signal: options.signal,

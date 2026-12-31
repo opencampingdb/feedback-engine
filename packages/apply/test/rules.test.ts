@@ -1905,10 +1905,21 @@ describe("new places", () => {
     expect(three.after(idOf(item))?.standing).toBe("hidden");
   });
 
+  it("dates a new place's last_confirmed by another traveller's check, never its adder's, without moving updated", () => {
+    const item = added(0);
+    const other = run([visit(1, "dev-b", item, true)], { ...inData(item), now: 2 });
+    expect(other.after(idOf(item))).toMatchObject({ standing: "shown", last_confirmed: at(2), updated: written(item).updated });
+    for (const check of [visit(1, "dev-a", item, true), visit(1, "dev-b", item, false)]) {
+      expect(run([check], { ...inData(item), now: 2 }).after(idOf(item))?.last_confirmed).toBeUndefined();
+    }
+    const together = run([item, visit(0, "dev-b", item, true)], { now: 1 });
+    expect(together.after(idOf(item))).toMatchObject({ standing: "shown", last_confirmed: at(1) });
+  });
+
   it("does not confirm a place on checks that were not sent near it, or from its adder", () => {
     const item = added(0);
     const out = run([visit(1, "dev-b", item, true, false), visit(1, "dev-a", item, true), visit(1, "dev-c", item, true)], { ...inData(item), now: 2 });
-    expect(out.places.size).toBe(0);
+    expect(out.after(idOf(item))?.standing).toBe("shown");
   });
 
   it("holds a new place within 150 m of a place in the same group for a person", () => {
@@ -2188,7 +2199,7 @@ describe("new places", () => {
   it("confirms a place only on checks sent near it, as the intake does", () => {
     const item = added(0);
     const out = run([visit(1, "dev-b", item, true, false), visit(1, "dev-c", item, true, false)], { ...inData(item), now: 2 });
-    expect(out.places.size).toBe(0);
+    expect(out.after(idOf(item))?.standing).toBe("shown");
   });
 
   describe("a moderator's decision", () => {

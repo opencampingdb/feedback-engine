@@ -12,6 +12,13 @@ export default defineConfig({
       "@opencampingdb/apply/review": fileURLToPath(new URL("./packages/apply/src/review.ts", import.meta.url)),
       "@opencampingdb/apply/preview": fileURLToPath(new URL("./packages/apply/src/preview.ts", import.meta.url)),
       "@opencampingdb/apply/progress-update": fileURLToPath(new URL("./packages/apply/src/progress-update.ts", import.meta.url)),
+      "@opencampingdb/apply/io": fileURLToPath(new URL("./packages/apply/src/io.ts", import.meta.url)),
+      "@opencampingdb/apply/proof": fileURLToPath(new URL("./packages/apply/src/proof.ts", import.meta.url)),
+      "@opencampingdb/apply/roads": fileURLToPath(new URL("./packages/apply/src/roads.ts", import.meta.url)),
+      "@opencampingdb/apply/rules": fileURLToPath(new URL("./packages/apply/src/rules.ts", import.meta.url)),
+      "@opencampingdb/apply/serialise": fileURLToPath(new URL("./packages/apply/src/serialise.ts", import.meta.url)),
+      "@opencampingdb/apply/source-link": fileURLToPath(new URL("./packages/apply/src/source-link.ts", import.meta.url)),
+      "@opencampingdb/apply/trust": fileURLToPath(new URL("./packages/apply/src/trust.ts", import.meta.url)),
     },
   },
   test: {

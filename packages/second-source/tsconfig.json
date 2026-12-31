@@ -1,0 +1,50 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": [
+      "node"
+    ],
+    "paths": {
+      "@opencampingdb/feedback": [
+        "./../sdk/src/index.ts"
+      ],
+      "@opencampingdb/apply/contact-checks": [
+        "./../apply/src/contact-checks.ts"
+      ],
+      "@opencampingdb/apply/decide": [
+        "./../apply/src/decide.ts"
+      ],
+      "@opencampingdb/apply/io": [
+        "./../apply/src/io.ts"
+      ],
+      "@opencampingdb/apply/pages": [
+        "./../apply/src/pages.ts"
+      ],
+      "@opencampingdb/apply/proof": [
+        "./../apply/src/proof.ts"
+      ],
+      "@opencampingdb/apply/roads": [
+        "./../apply/src/roads.ts"
+      ],
+      "@opencampingdb/apply/rules": [
+        "./../apply/src/rules.ts"
+      ],
+      "@opencampingdb/apply/serialise": [
+        "./../apply/src/serialise.ts"
+      ],
+      "@opencampingdb/apply/source-link": [
+        "./../apply/src/source-link.ts"
+      ],
+      "@opencampingdb/apply/types": [
+        "./../apply/src/types.ts"
+      ],
+      "@opencampingdb/apply/trust": [
+        "./../apply/src/trust.ts"
+      ]
+    }
+  },
+  "include": [
+    "src",
+    "test"
+  ]
+}

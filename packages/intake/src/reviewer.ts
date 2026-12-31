@@ -73,7 +73,7 @@ import {
   type MajorRoads,
 } from "@opencampingdb/apply/review";
 import type { FactValue } from "@opencampingdb/feedback";
-import { timeLimit, TimedOut } from "@opencampingdb/apply/pages";
+import { SITE_INSTRUCTIONS, timeLimit, TimedOut } from "@opencampingdb/apply/pages";
 import type { AiLike } from "./checks.js";
 import type { Fetch, GitHubApp, GitHubAppConfig, IssueComment } from "./github.js";
 import type { D1Like } from "./recent.js";
@@ -81,7 +81,7 @@ import { recordReviewerHold } from "./progress.js";
 import { claimReviewRun } from "./runs.js";
 import { addSpend, askSecondModel, monthOf, monthSpend, SECOND_REVIEW_MODEL, SecondModelUnavailable, type SecondStage } from "./second-review.js";
 import { readSiteNames } from "./site-names.js";
-import { readWebsite, SITE_INSTRUCTIONS, type SiteView } from "./overture-reviewer.js";
+import { readWebsite, type SiteView } from "./overture-reviewer.js";
 
 /**
  * A current Workers AI instruct model that supports JSON Mode, so its answer

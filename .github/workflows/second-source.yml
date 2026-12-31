@@ -1,0 +1,217 @@
+# Reusable workflow: looks for a second source for what travellers sent, and
+# records what it finds in second-source/ in the calling repository (the
+# private inbox). It is record only: it never writes to the data repository,
+# so nothing it finds changes a place. Call it from the inbox after the apply
+# run; see packages/second-source/examples/.
+#
+# With place, question, site and answer set it keeps a person's answer after
+# they opened a listing instead, and checks nothing.
+#
+# Off without the anthropic-api-key secret. Spending is set aside and pushed
+# before the first call and settled after the last, so a run that dies leaves
+# the month's total too high, never too low.
+
+name: Second source check
+
+on:
+  workflow_call:
+    inputs:
+      data-repository-name:
+        description: Name of the data repository, in the same organisation as the inbox
+        type: string
+        default: data
+      data-base-branch:
+        description: Branch of the data repository that holds what is live
+        type: string
+        default: main
+      engine-repository:
+        description: owner/name of the feedback-engine repository
+        type: string
+        default: opencampingdb/feedback-engine
+      engine-ref:
+        description: Commit of feedback-engine to run. Use the same SHA the caller pins this workflow to.
+        type: string
+        required: true
+      cap-usd:
+        description: The most the check may spend in a calendar month (UTC), in US dollars. At the limit, checks wait for the next month and nothing is approved in their place.
+        type: string
+        default: "5"
+      max-places:
+        description: The most places one run checks. The rest wait for the next run.
+        type: string
+        default: "5"
+      backfill-since:
+        description: >-
+          A day, YYYY-MM-DD. Places travellers added and changes they made to
+          values already there are checked back to it, once each. Without it
+          only what was decided in the last 7 days is checked.
+        type: string
+        default: ""
+      place:
+        description: To keep a person's answer, the place id.
+        type: string
+        default: ""
+      question:
+        description: '"place" for whether it is there, or the name of the detail.'
+        type: string
+        default: ""
+      site:
+        description: The listing that was opened, google, wikicamps or hipcamp.
+        type: string
+        default: ""
+      answer:
+        description: The answer, yes, no or cant_tell.
+        type: string
+        default: ""
+    secrets:
+      app-client-id:
+        description: Client ID of the bot GitHub App
+        required: true
+      app-private-key:
+        description: Private key of the bot GitHub App
+        required: true
+      anthropic-api-key:
+        description: Key for Anthropic's API. Without it nothing is checked.
+        required: false
+
+permissions:
+  contents: read
+
+# An answer never waits behind a check, where a later run would push it out of the queue.
+concurrency:
+  group: second-source-${{ inputs.place != '' && github.run_id || 'check' }}-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  second-source:
+    name: Second source check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # A check that fails is tried again by the next run, and must not mark the feedback run as failed. A person's answer that isn't kept must.
+    continue-on-error: ${{ inputs.place == '' }}
+    steps:
+      - name: Look for the API key
+        id: key
+        env:
+          SET: ${{ secrets.anthropic-api-key != '' }}
+          PLACE: ${{ inputs.place }}
+        run: |
+          go=true
+          if [ -z "$PLACE" ] && [ "$SET" != "true" ]; then
+            go=false
+            echo "::warning::The anthropic-api-key secret is not set, so the second source check is off."
+          fi
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+
+      - name: Token for the inbox
+        id: inbox-token
+        if: steps.key.outputs.go == 'true'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Token to read the data repository
+        id: data-token
+        if: steps.key.outputs.go == 'true' && inputs.place == ''
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ inputs.data-repository-name }}
+          permission-contents: read
+
+      - name: Check out the engine
+        if: steps.key.outputs.go == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.engine-repository }}
+          ref: ${{ inputs.engine-ref }}
+          path: engine
+          persist-credentials: false
+
+      # The branch's head, not the commit that started the run: the apply run may have moved items since.
+      - name: Check out the inbox
+        if: steps.key.outputs.go == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: inbox
+          token: ${{ steps.inbox-token.outputs.token }}
+
+      # With its history, which says what a value was before a traveller changed it.
+      - name: Check out the data
+        if: steps.key.outputs.go == 'true' && inputs.place == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ format('{0}/{1}', github.repository_owner, inputs.data-repository-name) }}
+          ref: ${{ inputs.data-base-branch }}
+          path: data
+          fetch-depth: 0
+          persist-credentials: false
+          token: ${{ steps.data-token.outputs.token }}
+
+      - name: Set up Node
+        if: steps.key.outputs.go == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Build the check
+        if: steps.key.outputs.go == 'true'
+        working-directory: engine
+        run: |
+          npm ci --ignore-scripts --include-workspace-root --workspace packages/sdk --workspace packages/apply --workspace packages/second-source
+          npm run build -w packages/sdk
+          npm run build -w packages/apply
+          npm run build:second-source
+
+      - name: Commit as the bot
+        if: steps.key.outputs.go == 'true'
+        env:
+          APP_SLUG: ${{ steps.inbox-token.outputs.app-slug }}
+          GH_TOKEN: ${{ steps.inbox-token.outputs.token }}
+        working-directory: inbox
+        run: |
+          bot_id="$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+
+      - name: Keep a person's answer
+        if: inputs.place != ''
+        env:
+          PLACE: ${{ inputs.place }}
+          QUESTION: ${{ inputs.question }}
+          SITE: ${{ inputs.site }}
+          ANSWER: ${{ inputs.answer }}
+        run: |
+          node engine/packages/second-source/dist/cli.js answer --inbox inbox \
+            --place "$PLACE" --question "$QUESTION" --site "$SITE" --answer "$ANSWER"
+          cd inbox
+          bash ../engine/packages/second-source/scripts/push.sh "Keep an answer about a listing (run ${GITHUB_RUN_ID})"
+
+      # The push must succeed before anything is spent.
+      - name: Find what to check and set its cost aside
+        if: steps.key.outputs.go == 'true' && inputs.place == ''
+        env:
+          CAP_USD: ${{ inputs.cap-usd }}
+          MAX_PLACES: ${{ inputs.max-places }}
+          BACKFILL_SINCE: ${{ inputs.backfill-since }}
+        run: |
+          node engine/packages/second-source/dist/cli.js reserve --inbox inbox --data data --plan "$RUNNER_TEMP/plan.json" \
+            --cap-usd "$CAP_USD" --max-places "$MAX_PLACES" --backfill-since "$BACKFILL_SINCE"
+          cd inbox
+          bash ../engine/packages/second-source/scripts/push.sh "Set aside the cost of second source checks (run ${GITHUB_RUN_ID})"
+
+      - name: Check, and record what was found
+        if: steps.key.outputs.go == 'true' && inputs.place == ''
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.anthropic-api-key }}
+        run: |
+          node engine/packages/second-source/dist/cli.js run --inbox inbox --data data --plan "$RUNNER_TEMP/plan.json"
+          cd inbox
+          bash ../engine/packages/second-source/scripts/push.sh "Record second source checks (run ${GITHUB_RUN_ID})"

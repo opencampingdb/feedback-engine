@@ -1,5 +1,5 @@
 import { parseCharge, sourceLinkProblem, type FactName, type PlaceAddress } from "@opencampingdb/feedback";
-import { escapeRegExp, visibleText } from "./pages.js";
+import { escapeRegExp, unreadSite, visibleText } from "./pages.js";
 import { allowedUrl, httpsTransport, readCapped, USER_AGENT, type Transport, type TransportResponse } from "./proof.js";
 
 /**
@@ -35,7 +35,7 @@ const MAX_BYTES = 2_000_000;
 const MAX_REDIRECTS = 3;
 
 /** A page as the checks read it: its visible text, lower case with spacing collapsed, and its whole source in lower case. */
-interface PageText {
+export interface PageText {
   text: string;
   html: string;
 }
@@ -134,7 +134,8 @@ function choiceMentions(choices: Record<string, readonly string[]>, text: string
   return counts;
 }
 
-const nationalDigits = (text: string) => {
+/** A phone number as dialled in Australia: digits only, +61 as the trunk 0. */
+export const nationalDigits = (text: string) => {
   const digits = text.replace(/[^\d+]/g, "");
   return digits.startsWith("+61") ? `0${digits.slice(3).replace(/^0/, "")}` : digits;
 };
@@ -213,6 +214,15 @@ export function pageConfirmsValue(fact: FactName, value: unknown, page: PageText
   return false;
 }
 
+/** The words that name `fact` on a page, or null for a fact with no wording here. */
+export function factWords(fact: string): RegExp | null {
+  const patterns = YES_NO[fact as FactName] ?? Object.values(CHOICES[fact as FactName] ?? {}).flat();
+  return patterns.length === 0 ? null : new RegExp(`\\b(${patterns.join("|")})\\b`, "i");
+}
+
+/** Every choice of `fact` with wording here, or null when it has no list of choices. */
+export const factChoices = (fact: string): string[] | null => (CHOICES[fact as FactName] ? Object.keys(CHOICES[fact as FactName]!) : null);
+
 /** Whether any value of `fact` could ever be confirmed by a page, so a run only fetches pages that can count. */
 export function readableFact(fact: string): boolean {
   return (
@@ -225,7 +235,8 @@ export function readableFact(fact: string): boolean {
 /**
  * Fetches a source link's page: https on a public host, every redirect
  * checked again against the host rule for `website`, a timeout and a size
- * cap. The page, or null when it cannot be used. Never throws.
+ * cap. A listing site the engine must not read (`unreadSite`) is never
+ * fetched. The page, or null when it cannot be used. Never throws.
  */
 export async function fetchSourcePage(source: string, website: unknown, transport: Transport = httpsTransport): Promise<PageText | null> {
   let url: URL;
@@ -236,7 +247,7 @@ export async function fetchSourcePage(source: string, website: unknown, transpor
   }
   const headers = { "user-agent": USER_AGENT, accept: "text/html,text/plain;q=0.9" };
   for (let hop = 0; ; hop++) {
-    if (!allowedUrl(url) || sourceLinkProblem(url.href, website) !== null) return null;
+    if (!allowedUrl(url) || unreadSite(url) || sourceLinkProblem(url.href, website) !== null) return null;
     let res: TransportResponse;
     try {
       res = await transport(url, { headers, timeoutMs: TIMEOUT_MS });

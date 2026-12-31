@@ -406,7 +406,7 @@ await feedback.report({ place, report: { kind: "commons_mismatch", file: "Brunsw
 
 ### Checks
 
-A check says the traveller was there on a day (`visited`, `YYYY-MM-DD`) and whether the place still exists. `nearby: true` says the app saw the phone near the place at the time, for example within a few hundred metres. Only `true` is sent: leave it out otherwise, and never send the location. A check that finds an open place still there sets the record's `last_confirmed` at the next apply run. One check is enough. Checks on a closed or temporarily closed place do not set it.
+A check says the traveller was there on a day (`visited`, `YYYY-MM-DD`) and whether the place still exists. `nearby: true` says the app saw the phone near the place at the time, for example within a few hundred metres. Only `true` is sent: leave it out otherwise, and never send the location. A check that finds an open place still there sets the record's `last_confirmed` at the next apply run. One check is enough. On a place a traveller added, a check from the install or the network that added it does not count. Checks on a closed or temporarily closed place do not set it.
 
 ```ts
 await feedback.check({ place, check: { visited: "2026-10-30", still_there: true, nearby: true }, consent: true });

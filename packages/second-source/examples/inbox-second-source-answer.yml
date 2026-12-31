@@ -1,0 +1,48 @@
+# Copy to .github/workflows/second-source-answer.yml in the private inbox
+# repository, and replace both REPLACE_WITH_ENGINE_SHA values with the commit
+# SHA the other workflows pin.
+#
+# A form for a person who opened a listing from second-source/stuck.md. It
+# keeps the question, the answer, the site's name and the date, and nothing
+# from the listing.
+
+name: Answer a second source check
+
+on:
+  workflow_dispatch:
+    inputs:
+      place:
+        description: Place id, from stuck.md
+        type: string
+        required: true
+      question:
+        description: "Question, from stuck.md: place, or the name of the detail"
+        type: string
+        required: true
+        default: place
+      site:
+        description: The listing you opened
+        type: choice
+        options: [google, wikicamps, hipcamp]
+        required: true
+      answer:
+        description: Does it show this, for the same place?
+        type: choice
+        options: ["yes", "no", cant_tell]
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  answer:
+    uses: opencampingdb/feedback-engine/.github/workflows/second-source.yml@REPLACE_WITH_ENGINE_SHA
+    with:
+      engine-ref: REPLACE_WITH_ENGINE_SHA
+      place: ${{ inputs.place }}
+      question: ${{ inputs.question }}
+      site: ${{ inputs.site }}
+      answer: ${{ inputs.answer }}
+    secrets:
+      app-client-id: ${{ secrets.OCDB_BOT_CLIENT_ID }}
+      app-private-key: ${{ secrets.OCDB_BOT_PRIVATE_KEY }}
