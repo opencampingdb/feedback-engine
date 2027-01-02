@@ -14,7 +14,7 @@ What was decided in the last 7 days, and what a person has let through since, is
 For one place at a time:
 
 1. **Overture Maps**, from the copy the data repository holds: the place is matched already, or Overture has the same name within 250 m. A candidate a reviewer rejected does not count. Free.
-2. **The place's own website**: the page on record and up to three pages of the same site it links to.
+2. **The place's own website**: the page on record and up to three pages of the same site it links to. For a [listing site](#listing-sites), only the page on record.
 3. **An official page**, when something is still open: a web search limited to the government domains of the states the place may be in, then up to two pages it finds, read by the engine's own page reader.
 
 Phones, emails, links, prices, operators and addresses are compared by code and never sent to a model. For everything else, Claude Haiku 5.5 is asked to point to words on the pages. Its answer counts only when code finds those words on that page and, for a fact the engine knows the words for, when they are about that fact and do not say the opposite. The model is sent the place's name, kind of service, towns and the reported values, never who sent them.
@@ -37,9 +37,9 @@ Page text is evidence only. A page that speaks to a reviewer or an AI is not use
 
 A phone is contradicted only by the place's own website, when it shows one or two other numbers of the same kind (landline, mobile, or 13 and 1800). A price, an email, a link, or a detail the engine has no words for is never contradicted, only confirmed or not mentioned.
 
-## Sites that are never read
+## Listing sites
 
-`unreadSite` in `packages/apply/src/pages.ts` lists sites whose terms rule out automatic reading, or allow it only with written permission: Google, WikiCamps, Hipcamp, Camps Australia Wide, Airbnb, Stayz, Booking.com and Tripadvisor. The shared page reader refuses them at the start and after every redirect, so the contact checks, source links and the AI reviewer don't read them either. A place whose website on record is one of these has no website to check against.
+When the website on record is the place's page on a listing, map or booking site (`listingSite` in `packages/apply/src/pages.ts`), that one page is read to confirm a report, and no link on it is followed. It can confirm the place or a detail, and a reported phone that is the site's own help line too. Anyone can make a listing, so settle how much one a traveller supplied may count before any rule acts on the answers. It never contradicts a phone, which may be the site's own number, and when it contradicts anything else a person decides. None of its words are kept, only the answer, its address and the date. A page the site does not serve is no answer. The check does not search these sites.
 
 `second-source/stuck.md` gives a person links to Google Maps, and to a search of WikiCamps and Hipcamp, for each place one confirmation short and each change nothing backed up. The person answers through the form in [`inbox-second-source-answer.yml`](../packages/second-source/examples/inbox-second-source-answer.yml). Only the question, the answer, the site's name and the date are kept. A no only ever sends a detail to a person.
 

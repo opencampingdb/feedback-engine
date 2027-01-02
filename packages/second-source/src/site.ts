@@ -1,5 +1,5 @@
 import { websiteHost } from "@opencampingdb/feedback";
-import { decodeEntities, fetchPage, linksOn, PageProblem, publicUrl, SITE_INSTRUCTIONS, timeLimit, unreadSite, withoutTags, type Fetch } from "@opencampingdb/apply/pages";
+import { decodeEntities, fetchPage, linksOn, PageProblem, publicUrl, SITE_INSTRUCTIONS, timeLimit, withoutTags, type Fetch } from "@opencampingdb/apply/pages";
 import { pageOf, type Page } from "./evidence.js";
 
 /** Reading a website the way a person would: its page on record, and a few pages it links to. */
@@ -52,7 +52,6 @@ const why = (error: unknown) => (error instanceof PageProblem ? error.message : 
 export async function readSite(fetch: Fetch, address: unknown, more: boolean): Promise<{ pages: Page[]; problem?: string }> {
   const home = typeof address === "string" ? publicUrl(address.replace(/^http:/i, "https:")) : null;
   if (!home) return { pages: [], problem: "it is not a public web address" };
-  if (unreadSite(home)) return { pages: [], problem: "it is a listing site that is not read automatically" };
   try {
     const first = await timeLimit(TIMEOUT_MS, (signal) => readPage(fetch, home, signal));
     const pages = [first];

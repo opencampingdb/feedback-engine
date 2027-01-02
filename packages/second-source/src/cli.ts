@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { appendFile, readFile, writeFile } from "node:fs/promises";
+import { appendFile, readFile, writeFile, readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { DataRepo, readHistory } from "@opencampingdb/apply/io";
@@ -106,6 +107,21 @@ export async function runReserve(options: { inbox: string; data: string; plan: s
   return places;
 }
 
+/**
+ * Throws, which stops the step that commits, when a file the check keeps holds
+ * the key. Nothing writes it there: this is for the day a change does. It looks
+ * for the key itself, so no page or report can set it off.
+ */
+export async function refuseKey(inbox: string, apiKey: string): Promise<void> {
+  const folder = join(inbox, "second-source");
+  for (const file of await readdir(folder, { recursive: true, withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  })) {
+    if (file.isFile() && (await readFile(join(file.parentPath, file.name), "utf8")).includes(apiKey)) throw new Error(`${file.name} holds the API key, so nothing is recorded`);
+  }
+}
+
 export async function runChecks(options: { inbox: string; data: string; plan: string; apiKey: string; fetch?: Fetch; modelFetch?: typeof fetch; clock?: () => number }): Promise<number> {
   const clock = options.clock ?? Date.now;
   const started = clock();
@@ -206,7 +222,11 @@ async function main(): Promise<void> {
       // The key is sent as a header, where a stray line break from pasting would fail.
       const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
       if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set");
+      // GitHub hides the secret as it was pasted, so without the spaces around it has to be named too.
+      if (process.env.GITHUB_ACTIONS === "true") console.log(`::add-mask::${apiKey}`);
+      delete process.env.ANTHROPIC_API_KEY;
       await runChecks({ inbox: need("inbox"), data: need("data"), plan: need("plan"), apiKey });
+      await refuseKey(need("inbox"), apiKey);
       return;
     }
     case "answer": {

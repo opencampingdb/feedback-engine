@@ -71,7 +71,7 @@ export function stuckChecks(
       if (listing === "no") out.push({ place, question: d.fact, why: "a listing gives something else, so it needs a decision" });
       else if (listing === "yes") continue;
       else if (d.would === "person") out.push({ place, question: d.fact, why: "it changes something the owner set" });
-      else if (d.would === "hold_for_person" || d.would === "take_down") out.push({ place, question: d.fact, why: `the ${d.source === "official" ? "official page" : "place's website"} gives something else` });
+      else if (d.would === "hold_for_person" || d.would === "take_down") out.push({ place, question: d.fact, why: `the ${d.source === "official" ? "official page" : d.source === "listing" ? "listing on record" : "place's website"} gives something else` });
       else if (d.would === "wait_for_second" && waited && !agreed) out.push({ place, question: d.fact, why: `no source or second traveller has backed up the change in ${WAIT_DAYS} days` });
     }
   }

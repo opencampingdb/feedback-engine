@@ -1,7 +1,7 @@
 import { newPlaceStanding, websiteHost, type AddressState, type FactName, type FactValue, type StoredFeedback } from "@opencampingdb/feedback";
 import { contactChecker } from "@opencampingdb/apply/contact-checks";
 import { sourceOf } from "@opencampingdb/apply/decide";
-import { publicUrl, type Fetch } from "@opencampingdb/apply/pages";
+import { listingSite, publicUrl, type Fetch } from "@opencampingdb/apply/pages";
 import type { Place } from "@opencampingdb/apply/types";
 import { samePhone, type Area, type Surroundings } from "./area.js";
 import type { DueDetail, DuePlace } from "./due.js";
@@ -13,8 +13,8 @@ import type { Answer, CheckRecord, DetailAnswer, DetailKind, PlaceAnswer, Source
 
 /**
  * One check of one place: Overture Maps, then the place's own website, then an
- * official page when those leave something open. Listing sites are never read.
- * It only says what it found and what the rules would do with it. Nothing here
+ * official page when those leave something open. Of a listing site, only the
+ * place's page on record is read. It only says what it found and what the rules would do with it. Nothing here
  * changes a place.
  */
 
@@ -124,7 +124,7 @@ export async function checkPlace(due: DuePlace, deps: CheckDeps): Promise<CheckR
   const open = () => due.details.filter((d) => !settled.has(d.fact));
 
   /** Everything `pages` settle: compared by code first, and the rest pointed to by the model and checked by code. */
-  const study = async (pages: Page[], source: "website" | "official"): Promise<{ page: Page; town: string | null; service: boolean; together: boolean; quotes: string[] } | null> => {
+  const study = async (pages: Page[], source: "website" | "listing" | "official"): Promise<{ page: Page; town: string | null; service: boolean; together: boolean; quotes: string[] } | null> => {
     // A page counts only when it names the place. A council's page, or a chain's, may be about somewhere else.
     if (place.name === null || !pages.some((p) => namesPlace(p.text, place.name!, area.towns))) {
       problems.push(`${source === "official" ? "the official page" : "the website"} does not name the place`);
@@ -134,7 +134,7 @@ export async function checkPlace(due: DuePlace, deps: CheckDeps): Promise<CheckR
     const asked = open().filter((d) => !comparedByCode(d.fact));
     const shown = usable.map((p) => ({ url: p.url, text: p.text.slice(0, PAGE_CHARS) }));
     let pointed: Pointed | null = null;
-    if (asked.length > 0 || due.added !== undefined || (source === "website" && fromTraveller)) {
+    if (asked.length > 0 || due.added !== undefined || (source !== "official" && fromTraveller)) {
       pointed = await model.read(
         { name: place.name, service: service?.words ?? "visit it", towns: area.towns.slice(0, 5) },
         asked.map((d) => ({ fact: d.fact, value: inWords(d.value) })),
@@ -161,11 +161,11 @@ export async function checkPlace(due: DuePlace, deps: CheckDeps): Promise<CheckR
     }
 
     // A site a traveller gave is evidence for the other details only once it is shown to be this place's.
-    if (source === "website" && fromTraveller && !(named?.town && (await oldEnough()))) return named;
+    if (source !== "official" && fromTraveller && !(named?.town && (await oldEnough()))) return named;
     for (const d of open()) {
       if (comparedByCode(d.fact)) {
         // The website itself is confirmed by being this place's own, or by an official page that links to it.
-        if (d.fact === "website" && source === "website") {
+        if (d.fact === "website" && source !== "official") {
           if (named?.town) settled.set(d.fact, { answer: "confirmed", source, url: named.page.url });
           continue;
         }
@@ -176,8 +176,9 @@ export async function checkPlace(due: DuePlace, deps: CheckDeps): Promise<CheckR
       const answer = pointed?.details.find((x) => x.fact === d.fact);
       const from = answer ? shown[answer.page - 1] : undefined;
       if (!answer || !from || (answer.answer !== "confirmed" && answer.answer !== "contradicted") || !quoted(answer.quote, from.text)) continue;
+      // A listing's words are not kept, only that they are there.
       const checked = quoteSettles(d.fact as FactName, d.value, answer.answer, answer.quote);
-      if (checked !== "not_mentioned") settled.set(d.fact, { answer: checked, source, url: from.url, quote: answer.quote.slice(0, KEPT_QUOTE) });
+      if (checked !== "not_mentioned") settled.set(d.fact, { answer: checked, source, url: from.url, ...(source === "listing" ? {} : { quote: answer.quote.slice(0, KEPT_QUOTE) }) });
     }
     return named;
   };
@@ -205,11 +206,14 @@ export async function checkPlace(due: DuePlace, deps: CheckDeps): Promise<CheckR
     // 2. The place's own website.
     const undecided = () => open().length > 0 || (added !== undefined && official === null && place.standing !== "confirmed");
     if (site !== undefined && undecided()) {
-      const { pages, problem } = await readSite(fetch, site, true);
+      // A listing site's other pages are about other places.
+      const home = typeof site === "string" ? publicUrl(site) : null;
+      const source = home && listingSite(home) ? "listing" : "website";
+      const { pages, problem } = await readSite(fetch, site, source === "website");
       if (problem !== undefined) problems.push(`the website: ${problem}`);
       if (pages.length > 0) {
-        const named = await study(pages, "website");
-        if (named?.town && (await oldEnough())) publicMatch.push({ source: "website", url: named.page.url });
+        const named = await study(pages, source);
+        if (named?.town && (await oldEnough())) publicMatch.push({ source, url: named.page.url });
         if (named?.together && onGovernment) official = { url: named.page.url, quotes: named.quotes };
       }
     }

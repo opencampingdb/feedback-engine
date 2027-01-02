@@ -207,11 +207,15 @@ jobs:
           cd inbox
           bash ../engine/packages/second-source/scripts/push.sh "Set aside the cost of second source checks (run ${GITHUB_RUN_ID})"
 
-      - name: Check, and record what was found
+      # The only step that holds the key.
+      - name: Check
         if: steps.key.outputs.go == 'true' && inputs.place == ''
         env:
           ANTHROPIC_API_KEY: ${{ secrets.anthropic-api-key }}
+        run: node engine/packages/second-source/dist/cli.js run --inbox inbox --data data --plan "$RUNNER_TEMP/plan.json"
+
+      - name: Record what was found
+        if: steps.key.outputs.go == 'true' && inputs.place == ''
+        working-directory: inbox
         run: |
-          node engine/packages/second-source/dist/cli.js run --inbox inbox --data data --plan "$RUNNER_TEMP/plan.json"
-          cd inbox
           bash ../engine/packages/second-source/scripts/push.sh "Record second source checks (run ${GITHUB_RUN_ID})"

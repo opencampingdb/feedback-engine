@@ -3,7 +3,7 @@ import type { FactName } from "@opencampingdb/feedback";
 /** What a source says about one detail a traveller sent. */
 export type Answer = "confirmed" | "contradicted" | "not_mentioned";
 
-/** Where an answer came from. `listing` answers come only from a person. */
+/** Where an answer came from. `listing` is the place's page on a listing, map or booking site. */
 export type SourceKind = "overture" | "website" | "official" | "listing";
 
 /**
@@ -25,7 +25,7 @@ export interface DetailAnswer {
   would: Would;
   source?: SourceKind;
   url?: string;
-  /** The words on the place's own or an official page that settle it. Never from a listing site. */
+  /** The words on the place's own or an official page that settle it. None are kept from a listing site. */
   quote?: string;
 }
 
@@ -35,7 +35,7 @@ export interface PlaceAnswer {
   /** An official page names it, says people can stay (or names its water or dump point) and puts it in the pin's town. */
   official: { url: string; quotes: string[] } | null;
   /** Sources that show it to be there. They count once together. */
-  public_match: { source: "overture" | "website"; url?: string }[];
+  public_match: { source: "overture" | "website" | "listing"; url?: string }[];
   /** Nearby travellers, other than the one who added it, who found it there when it was checked. */
   travellers: number;
   would: "confirm" | "wait";
