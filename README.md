@@ -14,7 +14,7 @@ To get an app key, open an issue with the **App key** form in this repository.
 
 ## What is here
 
-It has five parts, and a photo kit that each app runs for itself (see Photos below):
+It has six parts, and a photo kit that each app runs for itself (see Photos below):
 
 | Package | What it does |
 |---|---|
@@ -22,6 +22,7 @@ It has five parts, and a photo kit that each app runs for itself (see Photos bel
 | [`packages/intake`](packages/intake) | Cloudflare Worker at `POST /v1/feedback`, and `POST /v1/feedback/batch` for up to 50 items under one attestation (with its D1 database, `RECENT_LIST`). When an app deploys it as its own photo service, it also takes `POST /v1/photos`. Checks the app key, the schema and consent, App Attest or Play Integrity when the key requires it, rate limits, removes contact details from free text, hashes the device and contributor ids and writes one JSON file per submission to the private `inbox` repository. |
 | [`packages/photos`](packages/photos) | Photo kit: a Cloudflare Worker an app runs to serve its published photos and photo records from R2 to its attested installs with a photo pass, and to servers with a photo key, behind the edge cache, with a per-address limit, daily read caps and an off switch. |
 | [`packages/apply`](packages/apply) | Script and reusable GitHub workflow that runs hourly in `inbox`, applies the quality rules and keeps up to two PRs open on `data`: one for automatic changes, one for a person. |
+| [`packages/second-source`](packages/second-source) | Optional. After an apply run, looks for a second source for what travellers sent (Overture Maps, the place's own website, an official page) and records what it finds in `inbox`. Record only: it changes no place. See [docs/second-source.md](docs/second-source.md). |
 | [`packages/osm-notes`](packages/osm-notes) | Retired. It passed accepted changes to OpenStreetMap as notes; the data repository's MapRoulette challenges do that now. Kept because their tag rules follow its `tags.ts` and `changes.ts`. |
 
 The `data` repository's [schemas](https://github.com/opencampingdb/data/tree/main/schema) and [facts reference](https://github.com/opencampingdb/data/blob/main/docs/connecting/facts.md) describe the records the parts read and write.
@@ -117,6 +118,7 @@ npm install
 npm test          # all packages
 npm run typecheck
 npm run build     # SDK, apply and the retired OSM notes scripts
+npm run build:second-source   # after npm run build
 ```
 
 ## Licence

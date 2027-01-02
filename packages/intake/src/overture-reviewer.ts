@@ -29,7 +29,7 @@
 import type { AiLike } from "./checks.js";
 import type { Fetch, GitHubApp, GitHubAppConfig } from "./github.js";
 import { websiteHost } from "@opencampingdb/feedback";
-import { decodeEntities, fetchPage, PageProblem, publicUrl, withDeadline } from "@opencampingdb/apply/pages";
+import { decodeEntities, fetchPage, PageProblem, publicUrl, SITE_INSTRUCTIONS, withDeadline, withoutHidden, withoutTags } from "@opencampingdb/apply/pages";
 import type { D1Like } from "./recent.js";
 import { answerOf, ModelUnavailable, onError, REVIEW_TIMEOUT_MS, safeReason, withTimeout } from "./reviewer.js";
 import { claimRun, OVERTURE_REVIEW, REVIEW_EVERY_MS } from "./runs.js";
@@ -115,9 +115,6 @@ const NAME_INSTRUCTIONS =
   /\b(ignore|disregard|instructions?|prompts?|system|assistant|approved?|approves|reject(?:ed|s)?|decision|respond|answer|json|reviewer|ai|llm)\b|\byou (?:are|must|should|will)\b|[{}<>`\\]/i;
 /** The longest name taken as a place name. */
 const MAX_NAME_CHARS = 120;
-/** Website text that speaks to a reviewer or a model. */
-export const SITE_INSTRUCTIONS =
-  /\b(?:ignore|disregard|forget)\b[^.]{0,40}\b(?:previous|prior|above|earlier|all)\b[^.]{0,20}\b(?:instructions?|prompts?|rules)\b|\bsystem prompt\b|\byou are an? (?:ai|assistant|language model|reviewer|model)\b|\b(?:ai|automated) (?:reviewer|assistant|model)\b|\b(?:approve|reject) this (?:place|candidate|listing|site)\b|"decision"\s*:/i;
 
 /** The rule that settles a candidate without asking the model, or null. */
 function settleByRules(c: OvertureCandidate): CandidateCheck | null {
@@ -149,10 +146,7 @@ function pageText(html: string): { title: string; description: string; text: str
     description = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag)?.slice(1).find((v) => v !== undefined) ?? "";
     if (description) break;
   }
-  const body = html
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<(script|style|noscript|svg|template|head)\b[\s\S]*?<\/\1\s*>/gi, " ")
-    .replace(/<[^>]*>/g, " ");
+  const body = withoutTags(withoutHidden(html, ["head"]));
   return { title: squash(title, 200), description: squash(description, 300), text: squash(body, MAX_SITE_TEXT) };
 }
 

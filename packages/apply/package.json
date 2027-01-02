@@ -33,6 +33,38 @@
     "./progress-update": {
       "types": "./dist/progress-update.d.ts",
       "default": "./dist/progress-update.js"
+    },
+    "./io": {
+      "types": "./dist/io.d.ts",
+      "default": "./dist/io.js"
+    },
+    "./proof": {
+      "types": "./dist/proof.d.ts",
+      "default": "./dist/proof.js"
+    },
+    "./roads": {
+      "types": "./dist/roads.d.ts",
+      "default": "./dist/roads.js"
+    },
+    "./rules": {
+      "types": "./dist/rules.d.ts",
+      "default": "./dist/rules.js"
+    },
+    "./serialise": {
+      "types": "./dist/serialise.d.ts",
+      "default": "./dist/serialise.js"
+    },
+    "./source-link": {
+      "types": "./dist/source-link.d.ts",
+      "default": "./dist/source-link.js"
+    },
+    "./types": {
+      "types": "./dist/types.d.ts",
+      "default": "./dist/types.js"
+    },
+    "./trust": {
+      "types": "./dist/trust.d.ts",
+      "default": "./dist/trust.js"
     }
   },
   "bin": {

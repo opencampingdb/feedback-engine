@@ -196,6 +196,11 @@ on:
         description: The intake's REVIEW_PREVIEW_SECRET. Needed only with review-preview-url.
         required: false
 
+    outputs:
+      inbox-changed:
+        description: "true when the run decided at least one item, so a caller can start the second source check (second-source.yml)."
+        value: ${{ jobs.apply.outputs.inbox-changed }}
+
 permissions:
   contents: read
 
@@ -208,6 +213,8 @@ jobs:
     name: Apply feedback
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      inbox-changed: ${{ steps.apply.outputs.inbox_changed }}
     steps:
       - name: Token for the inbox
         id: inbox-token

@@ -1,0 +1,25 @@
+# Add this job to .github/workflows/apply-feedback.yml in the private inbox
+# repository, under jobs: next to apply, with the same commit SHA. It runs
+# after a feedback run that decided something, and once a day for whatever was
+# left over: add this second line under schedule: for that.
+#
+#     - cron: "47 19 * * *"
+#
+# backfill-since checks places travellers added, and changes they made to
+# values already there, back to that day, once each. Leaving it in is harmless.
+#
+# Repository secret in the inbox:
+#   ANTHROPIC_API_KEY   Key for Anthropic's API. Without it nothing is checked.
+jobs:
+  second-source:
+    needs: apply
+    if: needs.apply.outputs.inbox-changed == 'true' || github.event.schedule == '47 19 * * *'
+    uses: opencampingdb/feedback-engine/.github/workflows/second-source.yml@REPLACE_WITH_ENGINE_SHA
+    with:
+      engine-ref: REPLACE_WITH_ENGINE_SHA
+      cap-usd: "5"
+      backfill-since: "2026-11-01"
+    secrets:
+      app-client-id: ${{ secrets.OCDB_BOT_CLIENT_ID }}
+      app-private-key: ${{ secrets.OCDB_BOT_PRIVATE_KEY }}
+      anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}

@@ -1,5 +1,5 @@
 import { isContactFact, isValidFactValue, websiteHost, type AddressState, type ContactFactName, type FactValue, type PlaceAddress, type StoredFeedback } from "@opencampingdb/feedback";
-import { decodeEntities, escapeRegExp, fetchPage, PageProblem, publicUrl, readLimited, withDeadline, type Fetch } from "./pages.js";
+import { decodeEntities, escapeRegExp, fetchPage, linksOn, PageProblem, publicUrl, readLimited, withDeadline, withoutTags, type Fetch } from "./pages.js";
 
 /**
  * The automatic contact checks, which stand in for a person on a reported
@@ -100,13 +100,13 @@ function phoneDigits(text: string): string {
 }
 
 /** Whether a page's HTML shows the contact `value` of `fact`. */
-function pageShowsContact(html: string, fact: ContactFactName, value: string): boolean {
+export function pageShowsContact(html: string, fact: ContactFactName, value: string): boolean {
   const page = decodeEntities(html);
   if (fact === "email") return page.toLowerCase().includes(value.trim().toLowerCase());
   if (fact === "phone" || fact === "phone_2") {
     const wanted = phoneDigits(value);
     if (wanted.length < 6) return false;
-    const text = `${page} ${page.replace(/<[^>]*>/g, " ")}`;
+    const text = `${page} ${withoutTags(page)}`;
     return (text.match(/\+?\d[\d\s\-.()]{4,24}\d/g) ?? []).some((run) => phoneDigits(run).includes(wanted));
   }
   // A social link: the same host (with or without www. or m.) and path.
@@ -120,9 +120,9 @@ function pageShowsContact(html: string, fact: ContactFactName, value: string): b
 /** Links on a page to its contact pages: same host, the link or its words naming "contact". */
 function contactLinks(html: string, page: URL): URL[] {
   const found = new Map<string, URL>();
-  for (const [, href, words] of html.matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+  for (const { href, words } of linksOn(html)) {
     if (!/contact/i.test(`${href} ${words}`)) continue;
-    const url = publicUrl(decodeEntities(href!), page);
+    const url = publicUrl(decodeEntities(href), page);
     if (!url || websiteHost(url) !== websiteHost(page)) continue;
     url.hash = "";
     if (url.href !== page.href) found.set(url.href, url);
