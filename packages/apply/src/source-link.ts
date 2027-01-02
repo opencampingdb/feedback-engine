@@ -1,5 +1,5 @@
 import { parseCharge, sourceLinkProblem, type FactName, type PlaceAddress } from "@opencampingdb/feedback";
-import { escapeRegExp, unreadSite, visibleText } from "./pages.js";
+import { escapeRegExp, visibleText } from "./pages.js";
 import { allowedUrl, httpsTransport, readCapped, USER_AGENT, type Transport, type TransportResponse } from "./proof.js";
 
 /**
@@ -235,8 +235,7 @@ export function readableFact(fact: string): boolean {
 /**
  * Fetches a source link's page: https on a public host, every redirect
  * checked again against the host rule for `website`, a timeout and a size
- * cap. A listing site the engine must not read (`unreadSite`) is never
- * fetched. The page, or null when it cannot be used. Never throws.
+ * cap. The page, or null when it cannot be used. Never throws.
  */
 export async function fetchSourcePage(source: string, website: unknown, transport: Transport = httpsTransport): Promise<PageText | null> {
   let url: URL;
@@ -247,7 +246,7 @@ export async function fetchSourcePage(source: string, website: unknown, transpor
   }
   const headers = { "user-agent": USER_AGENT, accept: "text/html,text/plain;q=0.9" };
   for (let hop = 0; ; hop++) {
-    if (!allowedUrl(url) || unreadSite(url) || sourceLinkProblem(url.href, website) !== null) return null;
+    if (!allowedUrl(url) || sourceLinkProblem(url.href, website) !== null) return null;
     let res: TransportResponse;
     try {
       res = await transport(url, { headers, timeoutMs: TIMEOUT_MS });

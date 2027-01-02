@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StoredFeedback } from "@opencampingdb/feedback";
 import { checkContacts, RDAP_BOOTSTRAP_URL, type Fetch } from "../src/contact-checks.js";
-import { fetchPage, linksOn, unreadSite } from "../src/pages.js";
+import { fetchPage, linksOn, listingSite } from "../src/pages.js";
 import { applyRules, type RulesInput } from "../src/rules.js";
 import type { Place } from "../src/types.js";
 
@@ -330,22 +330,17 @@ describe("a contact about a merged place", () => {
 });
 
 describe("listing sites", () => {
-  it("are never fetched, at the start or after a redirect", async () => {
+  it("are read like any other page to confirm a report", async () => {
     const options = { signal: new AbortController().signal, userAgent: "test", maxBytes: 1000 };
-    for (const url of ["https://www.hipcamp.com/x", "https://hipcamp.onelink.me/x", "https://au.wikicamps.co/x", "https://maps.app.goo.gl/x", "https://www.google.com.au/maps", "https://www.airbnb.com.au/x", "https://www.booking.com./x"]) {
-      let calls = 0;
-      await expect(fetchPage(async () => (calls++, new Response("x")), new URL(url), options)).rejects.toThrow("not read automatically");
-      expect(calls).toBe(0);
-    }
-    const opened: string[] = [];
-    const redirecting = async (url: string) => (opened.push(url), new Response(null, { status: 302, headers: { location: "https://www.hipcamp.com/x" } }));
-    await expect(fetchPage(redirecting, new URL("https://lake.example.org/"), options)).rejects.toThrow();
-    expect(opened).toEqual(["https://lake.example.org/"]);
+    expect(await fetchPage(async () => new Response("03 5555 0100"), new URL("https://www.hipcamp.com/x"), options)).toBe("03 5555 0100");
   });
 
-  it("do not include sites that only share part of a name", () => {
-    for (const host of ["www.trybooking.com", "camping.bed-booking.com", "googleplex.example.org", "wikicamps.example.org", "hipcamp.com.example.org"]) {
-      expect(unreadSite(new URL(`https://${host}/`))).toBe(false);
+  it("are told from sites that only share part of a name, and from owners' own sites", () => {
+    for (const host of ["www.hipcamp.com", "hipcamp.onelink.me", "au.wikicamps.co", "maps.app.goo.gl", "www.google.com.au", "www.airbnb.com.au", "www.booking.com."]) {
+      expect(listingSite(new URL(`https://${host}/`))).toBe(true);
+    }
+    for (const host of ["www.trybooking.com", "camping.bed-booking.com", "sites.google.com", "googleplex.example.org", "wikicamps.example.org", "hipcamp.com.example.org"]) {
+      expect(listingSite(new URL(`https://${host}/`))).toBe(false);
     }
   });
 });

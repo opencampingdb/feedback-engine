@@ -43,21 +43,21 @@ export function publicUrl(text: string, base?: URL): URL | null {
 }
 
 /**
- * Sites no part of the engine reads: their terms rule out automatic reading,
- * or allow it only with written permission. Each is a registered name without
- * its ending, so every country's address and every subdomain counts, with the
- * short link hosts that lead to one. A person opens these pages; the engine
- * only ever links to them.
+ * Listing, map and booking sites. A page on one is about the place without
+ * being its own site, so it never contradicts a report. Each is a registered
+ * name without its ending, so every country's address counts, with the short
+ * link hosts that lead to one. Owners build their own sites on Google Sites.
  */
-const UNREAD_NAMES = ["google", "wikicamps", "hipcamp", "campsaustraliawide", "airbnb", "stayz", "booking", "tripadvisor"];
-const UNREAD_HOSTS = ["goo.gl", "forms.gle", "business.site", "g.page", "g.co", "abnb.me", "hipcamp.onelink.me"];
+const LISTING_NAMES = ["google", "wikicamps", "hipcamp", "youcamp", "campsaustraliawide", "airbnb", "stayz", "booking", "tripadvisor", "freecampsites", "localsearch", "yellowpages"];
+const LISTING_HOSTS = ["goo.gl", "g.page", "g.co", "abnb.me", "hipcamp.onelink.me"];
 /** What can follow a registered name: `com`, `co`, a country, or both (`com.au`, `co.uk`). */
 const ENDING = "(?:com|co|app|page|net|org|travel|cat|[a-z]{2})(?:\\.[a-z]{2})?";
-const UNREAD = new RegExp(`(?:^|\\.)(?:(?:${UNREAD_NAMES.join("|")})\\.${ENDING}|google|${UNREAD_HOSTS.map(escapeRegExp).join("|")})$`);
+const LISTING = new RegExp(`(?:^|\\.)(?:(?:${LISTING_NAMES.join("|")})\\.${ENDING}|${LISTING_HOSTS.map(escapeRegExp).join("|")})$`);
 
-/** Whether `url` is on a site the engine must not read (UNREAD_NAMES). */
-export function unreadSite(url: URL): boolean {
-  return UNREAD.test(url.hostname.toLowerCase().replace(/\.+$/, ""));
+/** Whether `url` is on a listing, map or booking site rather than a place's own. */
+export function listingSite(url: URL): boolean {
+  const host = url.hostname.toLowerCase().replace(/\.+$/, "");
+  return host !== "sites.google.com" && LISTING.test(host);
 }
 
 /** Page text that speaks to a reviewer or a model, so none of the page is taken as evidence. */
@@ -214,15 +214,13 @@ export interface PageOptions {
 
 /**
  * The text of the page at `start`, following redirects on the same host
- * (with or without `www.`), at most MAX_REDIRECTS. A site in UNREAD_NAMES is
- * never fetched, at the start or after a redirect. Throws PageProblem with why
- * it could not be read, or the fetch's own error.
+ * (with or without `www.`), at most MAX_REDIRECTS. Throws
+ * PageProblem with why it could not be read, or the fetch's own error.
  */
 export async function fetchPage(fetch: Fetch, start: URL, options: PageOptions): Promise<string> {
   const host = websiteHost(start);
   let url = start;
   for (let hops = 0; ; hops++) {
-    if (unreadSite(url)) throw new PageProblem("it is a listing site that is not read automatically");
     const res = await fetch(url.href, {
       redirect: "manual",
       signal: options.signal,

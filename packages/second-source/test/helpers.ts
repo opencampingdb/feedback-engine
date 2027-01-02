@@ -59,7 +59,7 @@ export function web(pages: Record<string, string | Response>, registered = "2015
   const opened: string[] = [];
   const fetch: Fetch = async (url) => {
     opened.push(url);
-    if (url === "https://data.iana.org/rdap/dns.json") return Response.json({ services: [[["example", "au"], ["https://rdap.example/"]]] });
+    if (url === "https://data.iana.org/rdap/dns.json") return Response.json({ services: [[["example", "au", "com"], ["https://rdap.example/"]]] });
     if (url.startsWith("https://rdap.example/")) return Response.json({ events: [{ eventAction: "registration", eventDate: registered }] });
     const page = pages[url];
     return page === undefined ? new Response("", { status: 404 }) : typeof page === "string" ? html(page) : page.clone();

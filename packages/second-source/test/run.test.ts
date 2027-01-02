@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { runChecks, runReserve } from "../src/cli.js";
+import { runChecks, refuseKey, runReserve } from "../src/cli.js";
 import { addAnswer } from "../src/records.js";
 import { readSpend } from "../src/spend.js";
 import type { PlaceRecord } from "../src/types.js";
@@ -123,16 +123,28 @@ describe("a place a traveller added", () => {
     expect(record(f).place!.would).toBe("wait");
   });
 
-  it("never opens a listing site, and lists the place with links when one confirmation short", async () => {
+  it("reads only a place's own page on a listing site, which can confirm it and keeps none of its words", async () => {
+    const f = folders();
+    const listing = "https://www.hipcamp.com/en-AU/land/mason-creek";
+    const other = "https://www.hipcamp.com/en-AU/contact";
+    publish(f.data, place(1, { facts: { website: listing } }));
+    f.commit();
+    apply(f.inbox, added(1), seen(2, P, "bob"));
+    const pages = web({ [listing]: `${ownPage}<a href="${other}">Contact</a>`, [other]: ownPage });
+    await run(f, pages, modelApi(() => ({ place: ownQuotes })));
+    expect(pages.opened.filter((u) => u.startsWith("https://www.hipcamp.com/"))).toEqual([listing]);
+    expect(record(f).place).toMatchObject({ public_match: [{ source: "listing", url: listing }], would: "confirm" });
+    expect(JSON.stringify(record(f))).not.toContain("quote");
+  });
+
+  it("lists a place with links when one confirmation short", async () => {
     const f = folders();
     const listing = "https://www.hipcamp.com/en-AU/land/mason-creek";
     publish(f.data, place(1, { name: "Mason Creek [Campground](https://evil.example)", facts: { website: listing } }));
     f.commit();
     apply(f.inbox, added(1), seen(2, P, "bob"));
-    const pages = web({ [listing]: ownPage });
+    const pages = web({});
     await run(f, pages, modelApi());
-    expect(pages.opened).toEqual([]);
-    expect(record(f).problems).toContain("the website: it is a listing site that is not read automatically");
     expect(stuck(f)).toMatch(/google\.com\/maps\/search.*wikicamps\.com\.au.*hipcamp\.com/);
     expect(stuck(f)).not.toContain("](https://evil.example)");
 
@@ -164,6 +176,16 @@ describe("details", () => {
     await run(f, web(sitePage("Call 08 9039 0000")), modelApi());
     expect(record(f).details).toEqual([{ feedback: `fb_${"5".padStart(26, "0")}`, fact: "phone", kind: "change", answer: "contradicted", would: "hold_for_person", source: "website", url: SITE }]);
     expect(stuck(f)).toContain("place's website gives something else");
+  });
+
+  it("never lets a listing site's own phone number contradict a report, and sends its other contradictions to a person", async () => {
+    const listing = "https://www.hipcamp.com/en-AU/land/mason-creek";
+    const f = changed({ website: listing }, { website: listing, phone: "+61890930000", toilets: true });
+    apply(f.inbox, fact(5, P, "phone", "+61890930000"), fact(6, P, "toilets", true));
+    const words = "There are no toilets";
+    await run(f, web({ [listing]: `<h1>Mason Creek Campground</h1><p>${words}</p><p>Help: 08 9039 0000</p>` }), modelApi(() => ({ details: [{ fact: "toilets", answer: "contradicted", page: 1, quote: words }] })));
+    expect(record(f).details).toMatchObject([{ fact: "phone", answer: "not_mentioned" }, { fact: "toilets", answer: "contradicted", would: "hold_for_person", source: "listing" }]);
+    expect(JSON.stringify(record(f))).not.toContain(words);
   });
 
   it("takes nothing from a page of the same site about another place", async () => {
@@ -315,6 +337,13 @@ describe("spending", () => {
     mkdirSync(join(f.inbox, "second-source"), { recursive: true });
     writeFileSync(join(f.inbox, "second-source/attempts.json"), "{");
     await expect(runReserve({ ...f, now: NOW })).rejects.toThrow("attempts.json");
+  });
+  it("refuses to go on when a file it keeps holds the key, and not for text that looks like one", async () => {
+    const f = one();
+    put(f.inbox, "second-source/places/a.json", { problems: ["sk-ant-lookalike"] });
+    await refuseKey(f.inbox, "sk-ant-real");
+    put(f.inbox, "second-source/places/b.json", { problems: ["said sk-ant-real"] });
+    await expect(refuseKey(f.inbox, "sk-ant-real")).rejects.toThrow("b.json holds the API key");
   });
   it("stops on a spend file it can't read", async () => {
     const f = one();

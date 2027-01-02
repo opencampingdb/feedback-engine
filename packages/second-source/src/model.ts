@@ -105,7 +105,8 @@ export class Model {
 
   constructor(options: { apiKey: string; budget: number; fetch?: typeof fetch }) {
     // One attempt a call: a retry the SDK made on its own could be billed without its usage being seen.
-    this.#client = new Anthropic({ apiKey: options.apiKey, maxRetries: 0, timeout: TIMEOUT_MS, ...(options.fetch ? { fetch: options.fetch } : {}) });
+    // The address and the log level are fixed, so no environment setting can send or print the key elsewhere, and neither can a redirect.
+    this.#client = new Anthropic({ apiKey: options.apiKey, baseURL: "https://api.anthropic.com", logLevel: "off", fetchOptions: { redirect: "error" }, maxRetries: 0, timeout: TIMEOUT_MS, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#left = options.budget;
   }
 
